@@ -1,0 +1,440 @@
+"""ctypes binding to the combolite public facade ABI (``cdb_conn_*``).
+
+The facade is the only sanctioned access lane for a consumer (ADR-0003,
+facade-only access): a consumer links ``libcombolite.so`` and drives it through
+the opaque, versioned C ABI declared in ``combolite/cdb_db.h`` -- never the
+white-box engine headers. This module mirrors that ABI for Python:
+
+* :class:`Conn` wraps ``cdb_conn_open`` / ``_close`` and the authoring surface
+  (``cdb_conn_exec`` compiled CMBQL, ``cdb_conn_create_table`` typed-create) plus
+  the streaming read query (``cdb_conn_query`` / ``cdb_query_next`` / ``_column``).
+* The host environment is set up once per process by calling
+  ``cdb_hostenv_init`` into oversized opaque buffers, so the C ops vtable never
+  has to be re-declared here.
+
+Struct layouts mirror ``include/combolite/cdb_db.h`` exactly; a change there must
+be mirrored here (there is no size-probe helper on the facade yet, so this is a
+hand-kept mirror, like the studio binding).
+"""
+
+from __future__ import annotations
+
+import ctypes
+import os
+from ctypes import (
+    POINTER,
+    Structure,
+    byref,
+    c_char,
+    c_char_p,
+    c_int,
+    c_size_t,
+    c_uint,
+    c_uint32,
+    c_uint64,
+    c_void_p,
+)
+from pathlib import Path
+
+# ---- status codes (include/combolite/cdb_common.h) ----
+CDB_OK = 0
+CDB_E_INVALID_ARG = -1
+CDB_E_UNSUPPORTED = -9
+CDB_E_NOT_FOUND = -11
+
+# ---- value types (include/combolite/cdb_value.h, 0-based sequential) ----
+TYPE_NULL = 0
+TYPE_BOOL = 1
+TYPE_INT = 2
+TYPE_F64 = 3
+TYPE_F32 = 4
+TYPE_TIMESTAMP = 5
+TYPE_REF = 6
+TYPE_STRING = 7
+TYPE_BINARY = 8
+TYPE_DECIMAL = 9
+TYPE_ARRAY = 10
+TYPE_OBJECT = 11
+TYPE_VECTOR = 12
+TYPE_BLOB_REF = 13
+TYPE_COLLATED_STRING = 14
+TYPE_UNKNOWN = 15
+
+# ---- durability (cdb_conn_durability) ----
+DURABILITY_DEFAULT = 0
+DURABILITY_FULL = 1
+DURABILITY_NORMAL = 2
+DURABILITY_OFF = 3
+
+# ---- table layout ----
+LAYOUT_ROW = 0
+LAYOUT_COLUMN = 1
+
+_QUERY_ERR_MSG_CAP = 128
+
+
+class BindingError(RuntimeError):
+    """The shared library could not be located or a facade call failed."""
+
+
+class CdbStatusError(BindingError):
+    """A facade call returned a non-OK ``cdb_status``."""
+
+    def __init__(self, status: int, where: str, message: str = "") -> None:
+        self.status = status
+        self.where = where
+        detail = f" ({message})" if message else ""
+        super().__init__(f"{where} failed: cdb_status {status}{detail}")
+
+
+class ConnConfig(Structure):
+    """Mirror of ``cdb_conn_config``."""
+
+    _fields_ = [
+        ("create", c_uint),
+        ("page_log2", c_uint),
+        ("durability", c_int),
+        ("max_open_stores", c_uint),
+        ("max_record_bytes", c_size_t),
+    ]
+
+
+class ConnColumn(Structure):
+    """Mirror of ``cdb_conn_column``."""
+
+    _fields_ = [
+        ("name", c_char_p),
+        ("name_len", c_size_t),
+        ("type", c_int),
+        ("not_null", c_int),
+        ("default_value", c_void_p),
+        ("default_len", c_size_t),
+    ]
+
+
+class ConnTableDef(Structure):
+    """Mirror of ``cdb_conn_table_def``."""
+
+    _fields_ = [
+        ("columns", POINTER(ConnColumn)),
+        ("ncolumns", c_uint),
+        ("primary_key", POINTER(c_uint)),
+        ("npk", c_uint),
+        ("keep", c_uint32),
+        ("layout", c_int),
+        ("group_rows", c_uint32),
+        ("chunk_cap", c_uint32),
+    ]
+
+
+class QueryError(Structure):
+    """Mirror of ``cdb_query_error``."""
+
+    _fields_ = [
+        ("code", c_int),
+        ("line", c_uint32),
+        ("column", c_uint32),
+        ("message", c_char * _QUERY_ERR_MSG_CAP),
+    ]
+
+    def text(self) -> str:
+        """Return the NUL-terminated diagnostic as ``str``."""
+        return bytes(self.message).split(b"\x00", 1)[0].decode("utf-8", "replace")
+
+
+def _find_library(explicit: str | None = None) -> str:
+    """Locate ``libcombolite.so``.
+
+    Order: an explicit path, ``$COMBOLITE_LIB``, then the umbrella's
+    ``build-studio-*`` and ``build-shared`` outputs (the shared-library presets).
+    """
+    if explicit:
+        return explicit
+    env = os.environ.get("COMBOLITE_LIB")
+    if env:
+        return env
+    here = Path(__file__).resolve()
+    umbrella = here.parents[2]  # .../db-combolite
+    candidates = [
+        umbrella / f"build-studio-{b}" / "combolite-core" / "libcombolite.so"
+        for b in ("cpu", "cuda", "vulkan", "both")
+    ]
+    candidates += [
+        umbrella / "combolite-core" / "build-shared" / "libcombolite.so",
+        Path("/usr/local/lib/libcombolite.so"),
+        Path("/usr/lib/libcombolite.so"),
+    ]
+    for c in candidates:
+        if c.exists():
+            return str(c)
+    raise BindingError(
+        "libcombolite.so not found. Build it with `cmake --preset studio-cpu && "
+        "cmake --build --preset studio-cpu`, or set COMBOLITE_LIB."
+    )
+
+
+class _Lib:
+    """Loads the shared library once and declares the facade signatures."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        lib = ctypes.CDLL(path)
+        self._lib = lib
+
+        lib.cdb_hostenv_init.argtypes = [c_void_p, c_void_p]
+        lib.cdb_hostenv_init.restype = None
+
+        lib.cdb_conn_open.argtypes = [
+            POINTER(c_void_p),
+            c_void_p,
+            c_char_p,
+            POINTER(ConnConfig),
+        ]
+        lib.cdb_conn_open.restype = c_int
+
+        lib.cdb_conn_close.argtypes = [c_void_p]
+        lib.cdb_conn_close.restype = c_int
+
+        lib.cdb_conn_exec.argtypes = [
+            c_void_p,
+            c_char_p,
+            c_size_t,
+            c_void_p,
+            c_size_t,
+            POINTER(QueryError),
+        ]
+        lib.cdb_conn_exec.restype = c_int
+
+        lib.cdb_conn_create_table.argtypes = [
+            c_void_p,
+            c_char_p,
+            c_size_t,
+            POINTER(ConnTableDef),
+            POINTER(c_uint64),
+        ]
+        lib.cdb_conn_create_table.restype = c_int
+
+        lib.cdb_conn_query.argtypes = [
+            c_void_p,
+            c_char_p,
+            c_size_t,
+            POINTER(c_void_p),
+            POINTER(QueryError),
+        ]
+        lib.cdb_conn_query.restype = c_int
+
+        lib.cdb_query_next.argtypes = [c_void_p, POINTER(c_int)]
+        lib.cdb_query_next.restype = c_int
+
+        lib.cdb_query_column_count.argtypes = [c_void_p]
+        lib.cdb_query_column_count.restype = c_size_t
+
+        lib.cdb_query_column.argtypes = [
+            c_void_p,
+            c_size_t,
+            POINTER(c_int),
+            POINTER(c_void_p),
+            POINTER(c_size_t),
+        ]
+        lib.cdb_query_column.restype = c_int
+
+        lib.cdb_query_close.argtypes = [c_void_p]
+        lib.cdb_query_close.restype = c_int
+
+
+_LIB_CACHE: dict[str, _Lib] = {}
+
+
+def _lib(path: str | None = None) -> _Lib:
+    resolved = _find_library(path)
+    cached = _LIB_CACHE.get(resolved)
+    if cached is None:
+        cached = _Lib(resolved)
+        _LIB_CACHE[resolved] = cached
+    return cached
+
+
+class Column:
+    """A typed column spec for :meth:`Conn.create_table`."""
+
+    __slots__ = ("name", "type", "not_null")
+
+    def __init__(self, name: str, type_: int, not_null: bool = False) -> None:
+        self.name = name
+        self.type = type_
+        self.not_null = not_null
+
+
+class Row:
+    """One result row: a tuple of ``(type, value)`` pairs, indexable by column."""
+
+    __slots__ = ("_cells",)
+
+    def __init__(self, cells: list[tuple[int, object]]) -> None:
+        self._cells = cells
+
+    def __len__(self) -> int:
+        return len(self._cells)
+
+    def __getitem__(self, i: int) -> object:
+        return self._cells[i][1]
+
+    def type(self, i: int) -> int:
+        """Return the ``cdb_value_type`` of column ``i``."""
+        return self._cells[i][0]
+
+
+class Query:
+    """An executing streaming query; iterate to get :class:`Row` objects."""
+
+    def __init__(self, lib: _Lib, handle: c_void_p) -> None:
+        self._lib = lib
+        self._h = handle
+
+    def __iter__(self) -> Query:
+        return self
+
+    def __next__(self) -> Row:
+        has = c_int(0)
+        st = self._lib._lib.cdb_query_next(self._h, byref(has))
+        if st != CDB_OK:
+            raise CdbStatusError(st, "cdb_query_next")
+        if not has.value:
+            raise StopIteration
+        return self._read_row()
+
+    def _read_row(self) -> Row:
+        ncols = self._lib._lib.cdb_query_column_count(self._h)
+        cells: list[tuple[int, object]] = []
+        for i in range(ncols):
+            kind = c_int(0)
+            data = c_void_p(0)
+            length = c_size_t(0)
+            st = self._lib._lib.cdb_query_column(
+                self._h, i, byref(kind), byref(data), byref(length)
+            )
+            if st != CDB_OK:
+                raise CdbStatusError(st, "cdb_query_column")
+            cells.append((kind.value, _decode_column(kind.value, data, length.value)))
+        return Row(cells)
+
+    def close(self) -> None:
+        """Release the query (safe to call once)."""
+        if self._h:
+            self._lib._lib.cdb_query_close(self._h)
+            self._h = c_void_p(0)
+
+    def __enter__(self) -> Query:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+
+def _decode_column(kind: int, data: c_void_p, length: int) -> object:
+    """Decode a column's raw bytes into a Python value (read-side subset)."""
+    if not data or length == 0:
+        return None
+    raw = ctypes.string_at(data, length)
+    if kind in (TYPE_STRING, TYPE_COLLATED_STRING):
+        return raw.decode("utf-8", "replace")
+    if kind == TYPE_BINARY:
+        return raw
+    # Scalars are returned as their raw column bytes here; the spine lookups this
+    # lane performs are string/relational, so richer scalar decode is deferred.
+    return raw
+
+
+class Conn:
+    """An open connection to one ``.cdb`` database, driven via the facade."""
+
+    def __init__(self, base: str, create: bool = True, lib_path: str | None = None) -> None:
+        self._lib = _lib(lib_path)
+        # Oversized opaque buffers for cdb_hostenv and cdb_env; cdb_hostenv_init
+        # fills them and env points into he, so both must outlive the connection.
+        self._he = (c_char * 8192)()
+        self._env = (c_char * 2048)()
+        self._lib._lib.cdb_hostenv_init(byref(self._he), byref(self._env))
+        cfg = ConnConfig()
+        cfg.create = 1 if create else 0
+        handle = c_void_p(0)
+        st = self._lib._lib.cdb_conn_open(
+            byref(handle), byref(self._env), base.encode("utf-8"), byref(cfg)
+        )
+        if st != CDB_OK:
+            raise CdbStatusError(st, "cdb_conn_open")
+        self._h = handle
+
+    def close(self) -> None:
+        """Close the connection (safe to call once)."""
+        if self._h:
+            self._lib._lib.cdb_conn_close(self._h)
+            self._h = c_void_p(0)
+
+    def __enter__(self) -> Conn:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def exec(self, cmbql: str) -> None:
+        """Run a CMBQL statement (DDL or DML). Raises on a typed failure."""
+        err = QueryError()
+        blob = cmbql.encode("utf-8")
+        st = self._lib._lib.cdb_conn_exec(self._h, blob, len(blob), None, 0, byref(err))
+        if st != CDB_OK:
+            raise CdbStatusError(st, "cdb_conn_exec", err.text())
+
+    def create_table(
+        self, name: str, columns: list[Column], primary_key: list[int] | None = None
+    ) -> int:
+        """Create a typed relational store and return its store id."""
+        n = len(columns)
+        arr = (ConnColumn * n)()
+        keep_names = [c.name.encode("utf-8") for c in columns]
+        for i, (col, nm) in enumerate(zip(columns, keep_names, strict=True)):
+            arr[i].name = nm
+            arr[i].name_len = len(nm)
+            arr[i].type = col.type
+            arr[i].not_null = 1 if col.not_null else 0
+            arr[i].default_value = None
+            arr[i].default_len = 0
+        definition = ConnTableDef()
+        definition.columns = arr
+        definition.ncolumns = n
+        pk = primary_key or []
+        if pk:
+            pk_arr = (c_uint * len(pk))(*pk)
+            definition.primary_key = pk_arr
+            definition.npk = len(pk)
+        else:
+            pk_arr = None
+            definition.npk = 0
+        definition.layout = LAYOUT_ROW
+        store = c_uint64(0)
+        nm = name.encode("utf-8")
+        st = self._lib._lib.cdb_conn_create_table(
+            self._h, nm, len(nm), byref(definition), byref(store)
+        )
+        # Keep pk_arr/arr alive through the call (local refs suffice).
+        if st != CDB_OK:
+            raise CdbStatusError(st, "cdb_conn_create_table")
+        return store.value
+
+    def query(self, cmbql: str) -> Query:
+        """Compile and start a CMBQL read query; iterate the returned object."""
+        err = QueryError()
+        blob = cmbql.encode("utf-8")
+        handle = c_void_p(0)
+        st = self._lib._lib.cdb_conn_query(self._h, blob, len(blob), byref(handle), byref(err))
+        if st != CDB_OK:
+            raise CdbStatusError(st, "cdb_conn_query", err.text())
+        return Query(self._lib, handle)
+
+    def query_rows(self, cmbql: str) -> list[Row]:
+        """Convenience: run a query and materialize all rows."""
+        q = self.query(cmbql)
+        try:
+            return list(q)
+        finally:
+            q.close()

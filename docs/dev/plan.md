@@ -7,10 +7,12 @@ wire, GitHub issue/board, deploy) are surfaced for approval, never taken autonom
 ## Dependency
 
 Per **ADR-0003** (facade-only access) + `docs/dev/facade-create-analysis.md`: facade F1
-(read query) is **done** (combolite-core#164 closed). S2+ is now gated on **combolite-core#165
-(F2 — facade authoring surface: `cdb_conn_exec` + `cdb_conn_create_table`/`_vector`,
-Approach A)**, which the facade-only directive requires for creation + writes. S0/S1 are
-independent. Approach B (full CMBQL typed DDL, via core#10) is the end goal.
+(read query) is **done** (combolite-core#164 closed). **F2 — facade authoring surface
+(`cdb_conn_exec` + `cdb_conn_create_table`/`_vector`, Approach A) is DONE** (combolite-core
+#165 / PR #167, ADR-0039), and typed-column CMBQL writes landed too: `INSERT INTO TABLE t
+(cols) VALUES (...)` now populates typed columns (combolite-core#166 / PR #168, ADR-0040).
+**S2 is unblocked** — the relational spine, document and vector stores are all authored
+through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the end goal.
 
 ## Slices
 
@@ -24,8 +26,15 @@ independent. Approach B (full CMBQL typed DDL, via core#10) is the end goal.
   C-API `cdb_table_create`); document entries are id-keyed so the relational spine does
   by-number lookup; no time-series percentile; enclave↔public link wiring deferred to an
   S2 verify.
-- **S2 — ingest pipeline (blocked on core#165 / F2 facade authoring).** Parse `docs/adr/*.md` → write to
-  the DB via the facade/CMBQL lane. Exercises document + relational + graph ingest.
+- **S2 — ingest pipeline (F2 unblocked).** Parse `docs/adr/*.md` → write to the DB via the
+  facade/CMBQL lane. Exercises document + relational + graph ingest.
+  - **S2.1 — facade lane (DONE).** `combolite_selfdoc/facade.py` ctypes binding to the
+    public `cdb_conn_*` ABI (lane #2) + lane smoke tests: relational spine `create_table`,
+    typed col-list INSERT read-back, document store, fail-closed (unknown column, malformed
+    statement). `pyproject.toml` with ruff/mypy/pytest gates (all green). The `.so` is the
+    `studio-cpu` preset's `libcombolite.so`.
+  - **S2.2 — ADR parser + full ingest (next).** Parse `docs/adr/*.md` into the ADR-0002
+    schema and write the spine row + document body + `$links` cross-reference edges.
 - **S3 — retrieval + generator + parity gate.** Read the DB → regenerate `docs/adr/*.md`;
   deterministic round-trip parity gate (generated == committed, fail-closed).
 - **S4 — vector + time-series + enclave.** Semantic ADR search; decision-cadence series;

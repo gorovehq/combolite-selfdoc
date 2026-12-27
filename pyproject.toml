@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "combolite-selfdoc"
+version = "0.0.1"
+description = "combolite's self-documenting store: its own ADRs/knowledge-graph/metrics, authored through the combolite facade."
+requires-python = ">=3.10"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.10"]
+
+[tool.setuptools]
+packages = ["combolite_selfdoc"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+# pycodestyle, pyflakes, isort, bugbear, pyupgrade, docstrings, pylint subset.
+select = ["E", "F", "I", "B", "UP", "D", "PL"]
+# ctypes bindings legitimately carry many args at the C boundary; dunders and
+# __init__ are documented at the class level, not per-method.
+ignore = ["PLR0913", "D105", "D107"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D"]  # docstring rules relaxed for tests
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+warn_unused_ignores = true
