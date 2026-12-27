@@ -21,20 +21,29 @@ from __future__ import annotations
 
 import ctypes
 import os
+from collections.abc import Callable
 from ctypes import (
     POINTER,
     Structure,
+    Union,
     byref,
     c_char,
     c_char_p,
+    c_double,
     c_int,
+    c_int64,
     c_size_t,
     c_uint,
+    c_uint8,
     c_uint32,
     c_uint64,
     c_void_p,
 )
 from pathlib import Path
+
+# ---- byte order (include/combolite/cdb_common.h); facade creates DBs little ----
+ORDER_LITTLE = 0x4C
+ORDER_BIG = 0x42
 
 # ---- status codes (include/combolite/cdb_common.h) ----
 CDB_OK = 0
@@ -70,7 +79,12 @@ DURABILITY_OFF = 3
 LAYOUT_ROW = 0
 LAYOUT_COLUMN = 1
 
+# cdb_decimal_mode: COMPACT fits 128-bit; the default encoding this lane writes.
+DECIMAL_COMPACT = 1
+
 _QUERY_ERR_MSG_CAP = 128
+# Oversized opaque buffer for a cdb_value_writer (fields + its frame stack).
+_WRITER_BUF_SIZE = 16384
 
 
 class BindingError(RuntimeError):
@@ -140,6 +154,36 @@ class QueryError(Structure):
     def text(self) -> str:
         """Return the NUL-terminated diagnostic as ``str``."""
         return bytes(self.message).split(b"\x00", 1)[0].decode("utf-8", "replace")
+
+
+class _CdbValueAs(Union):
+    """The ``as`` union of ``cdb_value``.
+
+    Only the scalar members this lane reads are named; ``_pad`` guarantees the
+    union is at least as large as the C union (which also holds vector/decimal/
+    ref structs), so ``cdb_value_read`` can never write past the buffer.
+    """
+
+    _fields_ = [
+        ("boolean", c_int),
+        ("i64", c_int64),
+        ("f64", c_double),
+        ("_pad", c_char * 64),
+    ]
+
+
+class CdbValue(Structure):
+    """Mirror of ``cdb_value`` (read side), sized to decode with ``cdb_value_read``."""
+
+    _fields_ = [
+        ("type", c_int),
+        ("tag", c_uint8),
+        ("start", c_void_p),
+        ("encoded_len", c_size_t),
+        ("payload", c_void_p),
+        ("payload_len", c_size_t),
+        ("as_", _CdbValueAs),
+    ]
 
 
 def _find_library(explicit: str | None = None) -> str:
@@ -229,6 +273,20 @@ class _Lib:
         lib.cdb_query_column_count.argtypes = [c_void_p]
         lib.cdb_query_column_count.restype = c_size_t
 
+        lib.cdb_value_read.argtypes = [c_void_p, c_size_t, c_int, POINTER(CdbValue)]
+        lib.cdb_value_read.restype = c_int
+
+        # Writer functions, used to build bound parameters (the uncapped,
+        # injection-safe value lane; CMBQL string literals cap at 512 bytes).
+        lib.cdb_value_writer_init.argtypes = [c_void_p, c_void_p, c_size_t, c_int, c_int]
+        lib.cdb_value_writer_init.restype = None
+        lib.cdb_value_write_string.argtypes = [c_void_p, c_char_p, c_size_t]
+        lib.cdb_value_write_string.restype = c_int
+        lib.cdb_value_write_int.argtypes = [c_void_p, c_int64]
+        lib.cdb_value_write_int.restype = c_int
+        lib.cdb_value_writer_len.argtypes = [c_void_p]
+        lib.cdb_value_writer_len.restype = c_size_t
+
         lib.cdb_query_column.argtypes = [
             c_void_p,
             c_size_t,
@@ -315,7 +373,9 @@ class Query:
             )
             if st != CDB_OK:
                 raise CdbStatusError(st, "cdb_query_column")
-            cells.append((kind.value, _decode_column(kind.value, data, length.value)))
+            cells.append(
+                (kind.value, _decode_column(self._lib._lib, kind.value, data, length.value))
+            )
         return Row(cells)
 
     def close(self) -> None:
@@ -331,18 +391,71 @@ class Query:
         self.close()
 
 
-def _decode_column(kind: int, data: c_void_p, length: int) -> object:
-    """Decode a column's raw bytes into a Python value (read-side subset)."""
+# Fixed scalars decode from the whole encoded value read by cdb_value_read.
+_SCALAR_DECODERS: dict[int, Callable[[CdbValue], object]] = {
+    TYPE_INT: lambda v: v.as_.i64,
+    TYPE_BOOL: lambda v: bool(v.as_.boolean),
+    TYPE_F64: lambda v: v.as_.f64,
+}
+
+
+def _decode_column(lib: ctypes.CDLL, kind: int, data: c_void_p, length: int) -> object:
+    """Decode a column's bytes into a Python value.
+
+    Variable-size types (string/binary) arrive as their decoded payload; fixed
+    scalars arrive as the whole encoded value and are decoded with
+    ``cdb_value_read`` (little-endian: the facade creates databases that way).
+    """
     if not data or length == 0:
         return None
-    raw = ctypes.string_at(data, length)
     if kind in (TYPE_STRING, TYPE_COLLATED_STRING):
-        return raw.decode("utf-8", "replace")
+        return ctypes.string_at(data, length).decode("utf-8", "replace")
     if kind == TYPE_BINARY:
-        return raw
-    # Scalars are returned as their raw column bytes here; the spine lookups this
-    # lane performs are string/relational, so richer scalar decode is deferred.
-    return raw
+        return ctypes.string_at(data, length)
+    raw = ctypes.string_at(data, length)
+    val = CdbValue()
+    if lib.cdb_value_read(data, length, ORDER_LITTLE, byref(val)) != CDB_OK:
+        return raw  # fall back to raw bytes on a decode miss
+    decoder = _SCALAR_DECODERS.get(kind)
+    return decoder(val) if decoder is not None else raw
+
+
+def _build_param(lib: ctypes.CDLL, value: object) -> tuple[CdbValue, object]:
+    """Encode a Python ``int``/``str`` into a ``cdb_value`` bound parameter.
+
+    Returns the value and the buffer backing it; the buffer must be kept alive
+    for as long as the parameter is used (``cdb_value.start`` points into it).
+    """
+    writer = (c_char * _WRITER_BUF_SIZE)()
+    if isinstance(value, bool):
+        raise TypeError("bool parameters are not supported in this lane")
+    if isinstance(value, int):
+        enc: ctypes.Array[c_char] = (c_char * 32)()
+        lib.cdb_value_writer_init(
+            byref(writer), byref(enc), len(enc), ORDER_LITTLE, DECIMAL_COMPACT
+        )
+        if lib.cdb_value_write_int(byref(writer), value) != CDB_OK:
+            raise CdbStatusError(CDB_E_INVALID_ARG, "cdb_value_write_int")
+    elif isinstance(value, str):
+        data = value.encode("utf-8")
+        enc = (c_char * (len(data) + 64))()
+        lib.cdb_value_writer_init(
+            byref(writer), byref(enc), len(enc), ORDER_LITTLE, DECIMAL_COMPACT
+        )
+        if lib.cdb_value_write_string(byref(writer), data, len(data)) != CDB_OK:
+            raise CdbStatusError(CDB_E_INVALID_ARG, "cdb_value_write_string")
+    else:
+        raise TypeError(f"unsupported parameter type: {type(value).__name__}")
+    elen = lib.cdb_value_writer_len(byref(writer))
+    val = CdbValue()
+    if lib.cdb_value_read(byref(enc), elen, ORDER_LITTLE, byref(val)) != CDB_OK:
+        raise CdbStatusError(CDB_E_INVALID_ARG, "cdb_value_read (param)")
+    # cdb_value_read decodes payload/scalars but does not anchor start/encoded_len
+    # to this buffer; a typed-table INSERT copies the whole encoded value, so pin
+    # them to the encoding we just wrote.
+    val.start = ctypes.cast(enc, c_void_p)
+    val.encoded_len = elen
+    return val, enc
 
 
 class Conn:
@@ -377,11 +490,28 @@ class Conn:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
-    def exec(self, cmbql: str) -> None:
-        """Run a CMBQL statement (DDL or DML). Raises on a typed failure."""
+    def exec(self, cmbql: str, params: list[object] | None = None) -> None:
+        """Run a CMBQL statement (DDL or DML), optionally with bound parameters.
+
+        Parameters (referenced as ``$0``, ``$1``, ... in the statement) are the
+        uncapped, injection-safe way to pass values: CMBQL string *literals* cap
+        at 512 bytes, so anything larger (an ADR body) must be a parameter.
+        """
+        lib = self._lib._lib
         err = QueryError()
         blob = cmbql.encode("utf-8")
-        st = self._lib._lib.cdb_conn_exec(self._h, blob, len(blob), None, 0, byref(err))
+        n = len(params) if params else 0
+        arr = None
+        keepalive: list[object] = []
+        if n:
+            arr = (CdbValue * n)()
+            for i, p in enumerate(params or []):
+                val, backing = _build_param(lib, p)
+                arr[i] = val
+                keepalive.append(backing)
+        st = lib.cdb_conn_exec(self._h, blob, len(blob), arr, n, byref(err))
+        # keepalive must outlive the call: the params point into those buffers.
+        del keepalive
         if st != CDB_OK:
             raise CdbStatusError(st, "cdb_conn_exec", err.text())
 
