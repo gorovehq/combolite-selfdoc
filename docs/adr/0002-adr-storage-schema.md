@@ -1,6 +1,8 @@
 # 2. ADR-storage schema across all six models
 
-- Status: Proposed (human review)
+- Status: Proposed (human review); **access-lane decision superseded in part by ADR-0003**
+  (2026-12-27) — the schema (stores/columns/edges/vectors/series/enclave) stands, but
+  creation + writes go through the public facade, not white-box C.
 - Date: 2026-12-27
 
 ## Context
@@ -187,8 +189,9 @@ are held in the enclave's own relational metadata, not `$links`.
 
 ## Dependencies
 
-- gorovehq/combolite-core#164 (facade F1 / public CMBQL query) — the authoring/query lane
-  for S2+. The schema-creation C-API calls above are white-box `src/` (reachable now via a C
-  harness), but the CMBQL DML/query path is the intended lane and needs F1.
+- **Update (ADR-0003):** combolite-core#164 was **closed** — F1 (the facade read query
+  surface) is already done. Per ADR-0003 (facade-only access), the white-box C creation path
+  above is **not** used; creation + writes go through the facade, which needs the authoring
+  surface **combolite-core#165 (F2)**. S2 is blocked on #165.
 - Confirm (S2) the enclave↔public link wiring (spec 12.9, ADR-0032) before the enclave
   cross-reference case.

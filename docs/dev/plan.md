@@ -6,8 +6,11 @@ wire, GitHub issue/board, deploy) are surfaced for approval, never taken autonom
 
 ## Dependency
 
-The all-facets pipeline is gated on **combolite-core facade F1** (`cdb_exec.h` / public
-CMBQL query), lane #2. Slices S2+ cannot complete until it lands. S0/S1 are independent.
+Per **ADR-0003** (facade-only access) + `docs/dev/facade-create-analysis.md`: facade F1
+(read query) is **done** (combolite-core#164 closed). S2+ is now gated on **combolite-core#165
+(F2 — facade authoring surface: `cdb_conn_exec` + `cdb_conn_create_table`/`_vector`,
+Approach A)**, which the facade-only directive requires for creation + writes. S0/S1 are
+independent. Approach B (full CMBQL typed DDL, via core#10) is the end goal.
 
 ## Slices
 
@@ -21,7 +24,7 @@ CMBQL query), lane #2. Slices S2+ cannot complete until it lands. S0/S1 are inde
   C-API `cdb_table_create`); document entries are id-keyed so the relational spine does
   by-number lookup; no time-series percentile; enclave↔public link wiring deferred to an
   S2 verify.
-- **S2 — ingest pipeline (blocked on core facade F1).** Parse `docs/adr/*.md` → write to
+- **S2 — ingest pipeline (blocked on core#165 / F2 facade authoring).** Parse `docs/adr/*.md` → write to
   the DB via the facade/CMBQL lane. Exercises document + relational + graph ingest.
 - **S3 — retrieval + generator + parity gate.** Read the DB → regenerate `docs/adr/*.md`;
   deterministic round-trip parity gate (generated == committed, fail-closed).

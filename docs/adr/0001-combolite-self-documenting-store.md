@@ -1,6 +1,8 @@
 # 1. combolite as its own self-documenting data store
 
-- Status: Proposed (human review)
+- Status: Proposed (human review); **lane sequence (decision 3) superseded by ADR-0003**
+  (2026-12-27) — the lane is the public facade only (facade-only access); serve/binding.py/
+  C-harness are no longer selfdoc lanes.
 - Date: 2026-12-27
 
 ## Context
@@ -100,5 +102,7 @@ the CMBQL query surface (`cdb_exec.h`, facade slice F1) is not yet public; the s
 
 ## Dependencies
 
-- **combolite-core facade F1** (`cdb_exec.h` / public CMBQL query) — lane #2
-  prerequisite for the all-facets pipeline. Tracked.
+- **Update (ADR-0003):** facade F1 (read query) is **done** (core#164 closed as
+  already-implemented; the surface shipped in `cdb_db.h`, not `cdb_exec.h`). The remaining
+  dependency is **combolite-core#165 (F2 — facade authoring surface)**, which the facade-only
+  access decision (ADR-0003) requires for creation + writes. S2 is blocked on #165.
