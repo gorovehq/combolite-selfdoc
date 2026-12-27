@@ -14,10 +14,13 @@ CMBQL query), lane #2. Slices S2+ cannot complete until it lands. S0/S1 are inde
 - **S0 — scaffold (this drive).** Local staging repo, CLAUDE.md, README, ADR-0001, this
   plan, `.gitignore`. Then (gated) create the gorovehq remote, push, wire as umbrella
   submodule, stand up tracker + project board, file the tracking issue.
-- **S1 — ADR schema design (all 6 models).** Document layout; relational metadata DDL
-  (CMBQL); link edge types (`supersedes`/`superseded_by`/`builds_on`/`xref`/`consumed_by`);
-  vector collection config; time-series series definition; enclave policy for embargoed
-  ADRs. Design pass, reviewed, no DB writes.
+- **S1 — ADR schema design (all 6 models).** DONE — `docs/adr/0002-adr-storage-schema.md`.
+  Relational `adr` spine (PK `(repo,number)`) + document bodies + `$links` cross-reference
+  graph + `adr_vectors` + `adr_cadence` time-series + `embargoed` enclave; grounded in the
+  real core APIs/CMBQL EBNF. Key findings: CMBQL has no `CREATE TABLE` (typed schema is
+  C-API `cdb_table_create`); document entries are id-keyed so the relational spine does
+  by-number lookup; no time-series percentile; enclave↔public link wiring deferred to an
+  S2 verify.
 - **S2 — ingest pipeline (blocked on core facade F1).** Parse `docs/adr/*.md` → write to
   the DB via the facade/CMBQL lane. Exercises document + relational + graph ingest.
 - **S3 — retrieval + generator + parity gate.** Read the DB → regenerate `docs/adr/*.md`;
