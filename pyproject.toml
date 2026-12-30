@@ -12,7 +12,10 @@ license = { text = "Apache-2.0" }
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.10"]
+# Pinned exact: the lint/format/type/test gates must be deterministic. A loose
+# ruff pin let formatting drift between versions (two files reformatted under a
+# newer ruff); exact pins make a gate's verdict reproducible. Bump deliberately.
+dev = ["pytest==9.2.0", "ruff==0.17.8", "mypy==2.5.0"]
 
 [tool.setuptools]
 packages = ["combolite_selfdoc"]

@@ -53,8 +53,7 @@ def _row_to_meta(row: Row) -> AdrMeta:
 def _spine_rows(conn: Conn) -> list[Row]:
     """All spine rows as ``[repo, number, title, status, date, doc_entry]``."""
     return conn.query_rows(
-        "SELECT repo, number, title, status, date, doc_entry "
-        f"FROM Scan({quote_str(SPINE_STORE)})"
+        f"SELECT repo, number, title, status, date, doc_entry FROM Scan({quote_str(SPINE_STORE)})"
     )
 
 
