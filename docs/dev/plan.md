@@ -35,8 +35,17 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     `studio-cuda` preset's `libcombolite.so` (GPU-accelerated vector work, Pascal sm_61
     included; needs nvcc), with the `studio-cpu` build as the no-GPU fallback — `_find_library`
     prefers an accelerated build when present, and the ABI is identical across presets.
-  - **S2.2 — ADR parser + full ingest (next).** Parse `docs/adr/*.md` into the ADR-0002
-    schema and write the spine row + document body + `$links` cross-reference edges.
+  - **S2.2a — ADR parser + spine/body ingest (DONE).** Parse `docs/adr/*.md` into the
+    ADR-0002 schema and write the relational spine row + document body (`parser.py`,
+    `ingest.py`; retrieval in `retrieve.py`).
+  - **S2.2b — `$links` cross-reference graph (parser DONE; edge-write gated).** The
+    parser extracts cross-references into `AdrRecord.supersedes` / `.references`
+    (pure Python, tested). Writing the edges is **blocked on a core facade fn** to
+    recover a link-type id by name (`cdb_conn_create_link_type(...) -> id`, mirroring
+    `cdb_conn_create_table`) — the facade can author `LINK <id> FROM store:entry` and
+    scan `$links`, but gives no assigned type id back. The ADR node is the relational
+    **spine row** (id recoverable), refining ADR-0002 §3. Filed against combolite-core;
+    see `docs/adr/0005-xref-ingest-and-facade-link-gap.md`.
 - **S3 — retrieval + generator + parity gate.** Read the DB → regenerate `docs/adr/*.md`;
   deterministic round-trip parity gate (generated == committed, fail-closed).
 - **S4 — vector + time-series + enclave.** Semantic ADR search; decision-cadence series;

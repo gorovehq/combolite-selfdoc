@@ -80,8 +80,7 @@ def ingest_adr(conn: Conn, rec: AdrRecord) -> int:
     The *spine* values are all short and go in as escaped literals.
     """
     conn.exec(
-        f"INSERT INTO POOL {quote_str(BODY_STORE)} "
-        "{ markdown: $0, title: $1 };",
+        f"INSERT INTO POOL {quote_str(BODY_STORE)} {{ markdown: $0, title: $1 }};",
         params=[rec.markdown, rec.title],
     )
     doc_entry = _newest_body_entry(conn)
