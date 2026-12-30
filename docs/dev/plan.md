@@ -56,14 +56,15 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     content. The pytest gate is green on the committed corpus and chaos-proves it goes red on
     content drift and on a dropped ADR. (Filename/slug is not in the schema, so DB->exact
     file *path* regeneration is a later slice; the content-parity property is independent.)
-  - **S3c graph-traversal readback (BLOCKED on combolite-core#196).** The read path is the
-    engine `Scan("store") | traverse(link:, dir:, min:, max:)` operator (NOT `Scan("$links")`
-    projection -- edges carry no `$from`/`$to` pseudo-fields; `$depth` is the hop). Through the
-    facade (`cdb_conn_query`) it returns the `Scan` seed rows instead of the reached neighbours
-    and never populates `$depth` -- the wire/exec path works, so it is a facade-surface gap
-    (core#196, like #194). A strict-xfail tripwire (`tests/test_graph_readback.py`) encodes the
-    intended behaviour and flips red when the fix lands; `retrieve.get_links` + the real
-    read-back land then. See ADR-0007.
+  - **S3c graph-traversal readback (DONE).** `retrieve.get_links(conn, repo, number, link_type,
+    direction)` (+ `get_supersedes` / `get_superseded_by` / `get_references`) reads the `$links`
+    graph back via the engine `Scan("adr") WHERE $entry_id == <seed> | traverse(link:, dir:,
+    min:1, max:1)` operator: seed the exact spine row by `$entry_id`, map each reached
+    `$entry_id` back to its `AdrMeta`. The facade-surface gap (core#196: a trailing pipe after
+    `SELECT ... FROM` was dropped) was fixed in combolite-core ADR-0045 (#198); this needs the
+    `.so` on core >= `7930100`. Reached rows are read via `$entry_id` (not relational-column
+    projection over traverse, which is the core#197 enhancement). `tests/test_graph_readback.py`
+    now asserts the real read-back (replacing the strict-xfail tripwire). See ADR-0007.
 - **S4 — vector + time-series + enclave.** Semantic ADR search; decision-cadence series;
   embargoed-ADR enclave. Closes the remaining ingest/retrieval points.
 - **S5 — lanes #3/#1/#4.** Extend serve's ABI per model (the JEV-stack Python lane);
