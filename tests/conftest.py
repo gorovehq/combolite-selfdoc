@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from combolite_selfdoc import facade  # noqa: E402
+from combolite_selfdoc.ingest import BODY_MAX_BYTES  # noqa: E402
 
 
 @pytest.fixture(scope="session")
@@ -25,10 +27,12 @@ def lib_available() -> str:
 
 
 @pytest.fixture()
-def conn(tmp_path: Path, lib_available: str):
+def conn(tmp_path: Path, lib_available: str) -> Iterator[facade.Conn]:
     """A fresh facade connection over a throwaway database."""
     base = str(tmp_path / "selfdoc")
-    c = facade.Conn(base, create=True)
+    # Raised body bound so ADR-body document tests (ingest/retrieve) can store a
+    # markdown larger than one page (ADR-0042).
+    c = facade.Conn(base, create=True, max_record_bytes=BODY_MAX_BYTES)
     try:
         yield c
     finally:

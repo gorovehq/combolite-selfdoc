@@ -34,29 +34,30 @@ decision, 2026-12-29):
    `repo` in Python since the spine key is `(repo, number)`). Fully facade-only,
    ADR-0003-compliant. This ADR's PR lands this half.
 
-2. **Document body — serve ABI 0.5 lane (#3), next; core#188 later; converge.** The body is
-   recovered through combolite-serve's ABI 0.5 read surface (`cdbs_row_scan_next` +
-   the Python `value.decode`, serve ADR-0015/0016): scan `adr_bodies`, decode each row's raw
-   `cdb_value` object, take the body field. This is **lane #3** of ADR-0001's access priority
-   — a combolite public interface, not direct core `src/` access — so it does not reopen the
-   "no direct queries" prohibition; it does **qualify** ADR-0003's "all queries through *the
-   facade*" for this one path, because the facade cannot serve it. In parallel, core#188 is
-   fixed so the **preferred facade lane also reads document bodies**; once it lands, the body
-   read converges back onto the facade and the serve-ABI dependency can retire.
+2. **Document body — facade lane (#2).** Originally planned as a temporary detour through
+   combolite-serve's ABI 0.5 read surface (lane #3) until core#188 landed. In the event,
+   **core#188 landed first** (ADR-0042 / combolite-core#189), so the body read goes straight
+   onto the preferred facade lane with no serve-ABI detour: `ingest` authors each body with the
+   typed document insert `INSERT INTO POOL "adr_bodies" { markdown: $0, title: $1 }`, and
+   `retrieve.get_body(conn, repo, number) -> str | None` resolves the spine's `doc_entry` then
+   projects `Field("markdown")` from that body (pinned by the `$entry_id` pseudo-field). Fully
+   facade-only, ADR-0003-compliant — the "all queries through the facade" rule holds for the
+   body path too; the serve-ABI qualification is not needed.
 
-The large-body / no-character-limit proof (#8) — a `> 8 KB` and `> 64 KB` body round-tripping
-byte-exact, with a chaos red->green lever — rides on lane #2 of the body read (the serve ABI),
-since that is the lane that can actually read a body back. The 8000-char cap was only ever
-codebase-memory's; combolite pages large bodies through document overflow.
+The large-body / no-character-limit proof (#8) — a body far past one page round-tripping
+byte-exact — rides the facade lane: a connection opens with a raised `max_record_bytes`
+(`ingest.BODY_MAX_BYTES`, the engine's 1 MiB facade cap) so the body pages through document
+overflow (ADR-0042). `test_retrieve.test_get_body_large_body` asserts an ~84 KiB body
+round-trips. The 8000-char cap was only ever codebase-memory's; combolite has no such limit.
 
 ## Consequences
 
-- `retrieve.py` + `test_retrieve.py` land the metadata surface now (ruff + mypy-strict clean):
-  `get_meta`, `list_adrs`, absent -> `None`, ordered/filtered listing.
-- Document-body retrieval and the #8 proof are the next slice, on the serve ABI lane; they are
-  blocked on neither core#188 nor a facade change.
-- selfdoc temporarily depends on the serve ABI `.so` for body reads (a second lane). This is a
-  deliberate, time-boxed divergence from strict facade-only, recorded here and converged once
-  core#188 lands.
-- No core or serve code is modified from selfdoc (ADR-0001 / CLAUDE.md): the facade gap is
-  tracked as core#188 against the engine.
+- `retrieve.py` + `test_retrieve.py` land both surfaces (ruff + mypy-strict clean): spine
+  metadata (`get_meta`, `list_adrs`, absent -> `None`, ordered/filtered listing) **and** the
+  document body (`get_body`, absent -> `None`, plus an ~84 KiB large-body round-trip for #8).
+- `ingest` authors bodies via the typed POOL document insert; `Conn` gains `max_record_bytes`
+  so a body larger than one page stores (overflow pages, ADR-0042).
+- No serve-ABI dependency: the body read is facade-only, so the time-boxed lane-#3 divergence
+  this ADR anticipated never had to be taken.
+- No core or serve code is modified from selfdoc (ADR-0001 / CLAUDE.md): the facade gap was
+  tracked as core#188 and fixed in the engine (ADR-0042 / combolite-core#189), consumed here.

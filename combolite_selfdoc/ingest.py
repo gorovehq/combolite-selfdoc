@@ -26,6 +26,13 @@ _LITERAL_MAX = 512
 SPINE_STORE = "adr"
 BODY_STORE = "adr_bodies"
 
+# Recommended ``Conn(max_record_bytes=...)`` for a database that holds ADR
+# bodies: the engine's facade cap (``CDB_FACADE_MAX_RECORD``, 1 MiB). The
+# default 4 KiB would cap a body at one page; an ADR's markdown can exceed it,
+# so the body document store needs the raised bound (ADR-0042). A body larger
+# than this is refused fail-closed rather than truncated.
+BODY_MAX_BYTES = 1024 * 1024
+
 _SPINE_COLUMNS = [
     Column("repo", TYPE_STRING, not_null=True),
     Column("number", TYPE_INT, not_null=True),
@@ -63,14 +70,18 @@ def _spine_literal(value: str) -> str:
 def ingest_adr(conn: Conn, rec: AdrRecord) -> int:
     """Write one ADR: its document body, then its spine row. Returns ``doc_entry``.
 
-    The large markdown *body* goes in as a bound parameter (``$0``) via the
-    document insert, which handles positional parameters and so is not subject
-    to the 512-byte CMBQL string-literal cap. The *spine* values are all short
-    and go in as escaped literals (the typed col-list / VALUES compiler path does
-    not yet bind positional ``$N`` parameters -- a tracked engine gap).
+    The body is authored with the typed document form
+    ``INSERT INTO POOL "adr_bodies" { markdown: $0, title: $1 }`` (ADR-0042), so
+    its fields carry dictionary *names* and are projectable by ``Field("name")``
+    -- the retrieval body lane (:func:`retrieve.get_body`) reads ``markdown``
+    back. The large markdown rides a bound parameter (``$0``), past the 512-byte
+    CMBQL string-literal cap; the connection must be opened with a
+    ``max_record_bytes`` large enough for the body (see :data:`BODY_MAX_BYTES`).
+    The *spine* values are all short and go in as escaped literals.
     """
     conn.exec(
-        f"INSERT INTO {quote_str(BODY_STORE)} ($0, $1);",
+        f"INSERT INTO POOL {quote_str(BODY_STORE)} "
+        "{ markdown: $0, title: $1 };",
         params=[rec.markdown, rec.title],
     )
     doc_entry = _newest_body_entry(conn)
