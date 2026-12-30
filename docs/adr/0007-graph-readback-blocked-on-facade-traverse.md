@@ -52,3 +52,14 @@ the #194 link-type-id gap).
   S3 content parity (S3b) is unaffected (it does not use the graph).
 - When core#196 lands: add `retrieve.get_links` (supersedes/references neighbours by
   `(repo, number)`), convert the tripwire into a real read-back test, and close S3c.
+
+## Update (2026-12-30): unblocked and shipped (S3c done)
+
+The facade gap is fixed — combolite-core ADR-0045 (#198) makes `SELECT … FROM Scan(s)
+| traverse(…)` execute through `cdb_conn_query`. `retrieve.get_links` (+ `get_supersedes`
+/ `get_superseded_by` / `get_references`) now reads the `$links` graph back: seed the
+exact spine row by `$entry_id`, traverse one hop, and map each reached `$entry_id` to its
+`AdrMeta`. Reached nodes are read via `$entry_id` rather than projecting their relational
+columns over traverse (that ergonomic path is the core#197 enhancement). The strict-xfail
+tripwire is replaced by real read-back tests in `tests/test_graph_readback.py`. Needs the
+`.so` on core >= `7930100`. S3c is complete.
