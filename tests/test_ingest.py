@@ -12,7 +12,10 @@ from combolite_selfdoc import facade, ingest, retrieve
 from combolite_selfdoc.parser import AdrRecord, parse_adr_dir, parse_adr_text
 
 _ADR_DIR = Path(__file__).resolve().parents[1] / "docs" / "adr"
-_ADR_NUMBERS = [1, 2, 3, 4]  # committed selfdoc ADRs (0001..0004)
+# Derived from the committed files, not hardcoded: selfdoc documents itself, so the
+# ADR set grows. The parser must cover exactly the committed NNNN-*.md corpus.
+_ADR_FILES = sorted(_ADR_DIR.glob("[0-9][0-9][0-9][0-9]-*.md"))
+_ADR_NUMBERS = [int(p.name[:4]) for p in _ADR_FILES]
 _ADR_COUNT = len(_ADR_NUMBERS)
 
 

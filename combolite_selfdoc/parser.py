@@ -5,8 +5,15 @@ little across the combolite repos: the title is the ``# N. Title`` H1, and the
 status/date come from either a ``- Status:`` / ``- **Status:**`` bullet or a
 ``## Status`` / ``## Date`` section. Everything else is kept as the raw markdown
 body (the ``adr_bodies`` document stores the full source for round-trip parity).
-Section extraction and cross-reference edges are a later ingest slice; this
-record carries what the relational spine and the document body need now.
+
+Cross-reference extraction (S2.2b) populates :attr:`AdrRecord.supersedes` (the
+ADR numbers this ADR *actively* supersedes) and :attr:`AdrRecord.references`
+(every other ADR it cross-references). These feed the ``$links`` graph slice:
+``supersedes`` maps to the ADR-0002 ``supersedes`` edge, ``references`` to the
+generic ``xref`` edge. Writing the edges themselves is gated on a core facade
+fn to recover a link-type id by name (combolite-core dependency; see
+``docs/adr/0005-xref-ingest-and-facade-link-gap.md`` and ``docs/dev/plan.md``);
+the parse half here is standalone and needs no engine support.
 """
 
 from __future__ import annotations
@@ -22,6 +29,18 @@ _STATUS_SECTION = re.compile(r"^##\s+Status\s*$\n+(.+?)\s*$", re.MULTILINE)
 # A leading status word, up to the first clause/paren/semicolon/comma.
 _STATUS_WORD = re.compile(r"^([A-Za-z][A-Za-z /-]*?)(?:\s*[;(,]|$)")
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+# Cross-reference forms (S2.2b). An ADR number is 3-4 digits; the explicit forms
+# below are unambiguous. ``_ADR_BARE`` (zero-padded, e.g. 0024) is only trusted
+# inside a narrow window after the active verb "supersedes", so a stray 4-digit
+# number (a year, a page type) elsewhere is never mistaken for a reference.
+_ADR_LINK = re.compile(r"\[(\d{3,4})\]\(\d{3,4}-[^)\s]+\.md\)")  # [0028](0028-....md)
+_ADR_WORD = re.compile(r"\bADR[-\s]?(\d{3,4})\b", re.IGNORECASE)  # ADR-0019 / ADR 0019
+_ADR_BARE = re.compile(r"\b(0\d{3})\b")  # zero-padded bare number, e.g. 0024
+# The active verb only (not the passive "superseded by", which is the *reverse*
+# edge and belongs to the other ADR). \bsupersedes\b excludes "superseded".
+_SUPERSEDES = re.compile(r"\bsupersedes\b", re.IGNORECASE)
+_SUPERSEDES_WINDOW = 60  # chars after "supersedes" to scan for the target number
 
 
 class AdrParseError(ValueError):
@@ -39,8 +58,12 @@ class AdrRecord:
     date: str
     markdown: str
     source_path: str = ""
-    # Reserved for the graph slice (S2.2b): numbers this ADR supersedes / builds on.
+    # Graph slice (S2.2b): the cross-reference edges, by target ADR number.
+    # ``supersedes`` = ADRs this one actively supersedes (ADR-0002 supersedes
+    # edge); ``references`` = every other ADR it cites (ADR-0002 xref edge).
+    # Both are sorted, de-duplicated, and exclude this ADR's own number.
     supersedes: tuple[int, ...] = field(default_factory=tuple)
+    references: tuple[int, ...] = field(default_factory=tuple)
 
 
 def _normalize_status(raw: str) -> str:
@@ -48,6 +71,38 @@ def _normalize_status(raw: str) -> str:
     m = _STATUS_WORD.match(raw.strip())
     word = (m.group(1) if m else raw).strip().lower()
     return word or "unknown"
+
+
+def _explicit_refs(text: str) -> set[int]:
+    """ADR numbers cited via an unambiguous form: a ``[NNNN](NNNN-*.md)`` link or ``ADR-NNNN``."""
+    nums: set[int] = set()
+    for rx in (_ADR_LINK, _ADR_WORD):
+        nums.update(int(m.group(1)) for m in rx.finditer(text))
+    return nums
+
+
+def _supersedes_targets(text: str) -> set[int]:
+    """ADR numbers in the window after each active ``supersedes`` verb (link/ADR-word/bare)."""
+    nums: set[int] = set()
+    for m in _SUPERSEDES.finditer(text):
+        window = text[m.end() : m.end() + _SUPERSEDES_WINDOW]
+        for rx in (_ADR_LINK, _ADR_WORD, _ADR_BARE):
+            nums.update(int(g.group(1)) for g in rx.finditer(window))
+    return nums
+
+
+def _cross_refs(text: str, self_number: int) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Return ``(supersedes, references)`` for ``text``, excluding ``self_number``.
+
+    ``references`` is every explicitly cited ADR that is not a supersede target
+    (so an edge is classified once: a superseded ADR is a ``supersedes`` edge,
+    not also an ``xref``).
+    """
+    supersedes = _supersedes_targets(text)
+    supersedes.discard(self_number)
+    references = _explicit_refs(text) - supersedes
+    references.discard(self_number)
+    return tuple(sorted(supersedes)), tuple(sorted(references))
 
 
 def parse_adr_text(text: str, repo: str, source_path: str = "") -> AdrRecord:
@@ -77,6 +132,8 @@ def parse_adr_text(text: str, repo: str, source_path: str = "") -> AdrRecord:
         iso = _ISO_DATE.search(text)
         date = iso.group(0) if iso else ""
 
+    supersedes, references = _cross_refs(text, number)
+
     return AdrRecord(
         repo=repo,
         number=number,
@@ -85,6 +142,8 @@ def parse_adr_text(text: str, repo: str, source_path: str = "") -> AdrRecord:
         date=date,
         markdown=text,
         source_path=source_path,
+        supersedes=supersedes,
+        references=references,
     )
 
 
