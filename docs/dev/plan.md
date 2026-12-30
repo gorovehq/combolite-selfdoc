@@ -56,10 +56,14 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     content. The pytest gate is green on the committed corpus and chaos-proves it goes red on
     content drift and on a dropped ADR. (Filename/slug is not in the schema, so DB->exact
     file *path* regeneration is a later slice; the content-parity property is independent.)
-  - **S3c graph-traversal readback (next).** Read `$links` edges back via the engine
-    `Scan("store") | traverse(link:, dir:, min:, max:)` operator (NOT `Scan("$links")`
-    projection -- edges carry no `$from`/`$to` pseudo-fields; `$depth` is the hop). Confirmed
-    reachable through the facade; no core gap.
+  - **S3c graph-traversal readback (BLOCKED on combolite-core#196).** The read path is the
+    engine `Scan("store") | traverse(link:, dir:, min:, max:)` operator (NOT `Scan("$links")`
+    projection -- edges carry no `$from`/`$to` pseudo-fields; `$depth` is the hop). Through the
+    facade (`cdb_conn_query`) it returns the `Scan` seed rows instead of the reached neighbours
+    and never populates `$depth` -- the wire/exec path works, so it is a facade-surface gap
+    (core#196, like #194). A strict-xfail tripwire (`tests/test_graph_readback.py`) encodes the
+    intended behaviour and flips red when the fix lands; `retrieve.get_links` + the real
+    read-back land then. See ADR-0007.
 - **S4 — vector + time-series + enclave.** Semantic ADR search; decision-cadence series;
   embargoed-ADR enclave. Closes the remaining ingest/retrieval points.
 - **S5 — lanes #3/#1/#4.** Extend serve's ABI per model (the JEV-stack Python lane);
