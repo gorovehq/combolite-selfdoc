@@ -191,6 +191,9 @@ def _find_library(explicit: str | None = None) -> str:
 
     Order: an explicit path, ``$COMBOLITE_LIB``, then the umbrella's
     ``build-studio-*`` and ``build-shared`` outputs (the shared-library presets).
+    Accelerated builds are preferred over the CPU-only build when several are
+    present, so a GPU-capable ``.so`` is used when one has been built; the ABI is
+    identical across presets, so the fallback is transparent.
     """
     if explicit:
         return explicit
@@ -201,7 +204,7 @@ def _find_library(explicit: str | None = None) -> str:
     umbrella = here.parents[2]  # .../db-combolite
     candidates = [
         umbrella / f"build-studio-{b}" / "combolite-core" / "libcombolite.so"
-        for b in ("cpu", "cuda", "vulkan", "both")
+        for b in ("both", "cuda", "vulkan", "cpu")
     ]
     candidates += [
         umbrella / "combolite-core" / "build-shared" / "libcombolite.so",
@@ -212,8 +215,11 @@ def _find_library(explicit: str | None = None) -> str:
         if c.exists():
             return str(c)
     raise BindingError(
-        "libcombolite.so not found. Build it with `cmake --preset studio-cpu && "
-        "cmake --build --preset studio-cpu`, or set COMBOLITE_LIB."
+        "libcombolite.so not found. Build it with the CUDA preset for GPU-accelerated "
+        "vector work (includes Pascal sm_61): `cmake --preset studio-cuda && "
+        "cmake --build --preset studio-cuda` (needs nvcc on PATH). With no CUDA toolkit, "
+        "build the CPU preset instead: `cmake --preset studio-cpu && "
+        "cmake --build --preset studio-cpu`. Or set COMBOLITE_LIB."
     )
 
 
