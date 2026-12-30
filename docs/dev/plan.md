@@ -47,8 +47,19 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     gap (recover a link-type id by name) is closed — `cdb_conn_create_link_type` /
     `cdb_conn_link_type_id` (core ADR-0044, combolite-core#194), bound in `facade.py`.
     See `docs/adr/0005-xref-ingest-and-facade-link-gap.md`.
-- **S3 — retrieval + generator + parity gate.** Read the DB → regenerate `docs/adr/*.md`;
+- **S3 — retrieval + generator + parity gate.** Read the DB; regenerate `docs/adr/*.md`;
   deterministic round-trip parity gate (generated == committed, fail-closed).
+  - **S3a retrieval DONE** (`retrieve.py`): spine metadata, body markdown, listing.
+  - **S3b generator + parity gate DONE** (`generator.py`, `tests/test_parity.py`): the
+    `adr_bodies` store holds each ADR's full source verbatim, so `regenerate` is the body
+    read-back and `parity_report` is a byte-exact compare, matched by `(repo, number)` on
+    content. The pytest gate is green on the committed corpus and chaos-proves it goes red on
+    content drift and on a dropped ADR. (Filename/slug is not in the schema, so DB->exact
+    file *path* regeneration is a later slice; the content-parity property is independent.)
+  - **S3c graph-traversal readback (next).** Read `$links` edges back via the engine
+    `Scan("store") | traverse(link:, dir:, min:, max:)` operator (NOT `Scan("$links")`
+    projection -- edges carry no `$from`/`$to` pseudo-fields; `$depth` is the hop). Confirmed
+    reachable through the facade; no core gap.
 - **S4 — vector + time-series + enclave.** Semantic ADR search; decision-cadence series;
   embargoed-ADR enclave. Closes the remaining ingest/retrieval points.
 - **S5 — lanes #3/#1/#4.** Extend serve's ABI per model (the JEV-stack Python lane);
