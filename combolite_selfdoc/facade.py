@@ -461,7 +461,21 @@ def _build_param(lib: ctypes.CDLL, value: object) -> tuple[CdbValue, object]:
 class Conn:
     """An open connection to one ``.cdb`` database, driven via the facade."""
 
-    def __init__(self, base: str, create: bool = True, lib_path: str | None = None) -> None:
+    def __init__(
+        self,
+        base: str,
+        create: bool = True,
+        lib_path: str | None = None,
+        max_record_bytes: int = 0,
+    ) -> None:
+        """Open (or create) a database at ``base``.
+
+        ``max_record_bytes`` raises the engine's largest document-body / record
+        bound (``cfg.doc_max``); ``0`` uses the facade default (4 KiB), which
+        caps a document body at one page. A store that holds large bodies (an
+        ADR's markdown) opens with it set -- see :data:`ingest.BODY_MAX_BYTES`.
+        The engine bounds it at ``CDB_FACADE_MAX_RECORD`` (1 MiB) fail-closed.
+        """
         self._lib = _lib(lib_path)
         # Oversized opaque buffers for cdb_hostenv and cdb_env; cdb_hostenv_init
         # fills them and env points into he, so both must outlive the connection.
@@ -470,6 +484,7 @@ class Conn:
         self._lib._lib.cdb_hostenv_init(byref(self._he), byref(self._env))
         cfg = ConnConfig()
         cfg.create = 1 if create else 0
+        cfg.max_record_bytes = max_record_bytes
         handle = c_void_p(0)
         st = self._lib._lib.cdb_conn_open(
             byref(handle), byref(self._env), base.encode("utf-8"), byref(cfg)
