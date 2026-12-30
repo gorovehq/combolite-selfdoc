@@ -95,3 +95,11 @@ here; file an issue").
 - Facade link lane: proven by probe — `LINK <correct numeric id> FROM spine:e TO
   spine:e` succeeds, spine rows are valid endpoints, `$links` scans back; the
   single blocker is the un-recoverable type id (above).
+
+## Update (2026-12-30): edge-write landed
+
+The core facade gap is closed — `cdb_conn_create_link_type` / `cdb_conn_link_type_id`
+shipped in combolite-core (ADR-0044, #194). `facade.py` binds them (plus the mirror
+enums and `Conn.ensure_link_type`), and `ingest.ingest_links` writes the `supersedes`
+and `references` edges between spine rows, with dangling cross-references skipped.
+S2.2b is complete; the retrieval/traversal side of the graph rides S3.

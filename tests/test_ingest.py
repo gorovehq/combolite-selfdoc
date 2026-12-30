@@ -88,3 +88,72 @@ def test_ingest_is_injection_safe(conn: facade.Conn) -> None:
     assert rows[0][0] == nasty
     # The store still exists and holds exactly the one row.
     assert len(conn.query_rows('SELECT number FROM Scan("adr")')) == 1
+
+
+def _scan_links(conn: facade.Conn) -> int:
+    """Count edges in the global $links store."""
+    return len(conn.query_rows('SELECT Field("$id") FROM Scan("$links")'))
+
+
+def _rec(
+    number: int, supersedes: tuple[int, ...] = (), references: tuple[int, ...] = ()
+) -> AdrRecord:
+    return AdrRecord(
+        repo="core",
+        number=number,
+        title=f"ADR {number}",
+        status="proposed",
+        date="2026-12-30",
+        markdown=f"# {number}. ADR {number}\n\nbody\n",
+        supersedes=tuple(supersedes),
+        references=tuple(references),
+    )
+
+
+def test_ingest_links_writes_cross_reference_edges(conn: facade.Conn) -> None:
+    """S2.2b: supersedes/references edges are authored into $links, dangling skipped."""
+    store = ingest.ensure_schema(conn)
+    records = [
+        _rec(24),
+        _rec(28, supersedes=(24,), references=(99,)),  # 99 is dangling (not stored)
+        _rec(30, references=(24, 28)),
+    ]
+    for rec in records:
+        ingest.ingest_adr(conn, rec)
+
+    # 28->24 (supersedes), 30->24, 30->28 (references); the 28->99 ref is skipped.
+    expected_edges = 3
+    written = ingest.ingest_links(conn, records, store)
+    assert written == expected_edges
+    assert _scan_links(conn) == expected_edges
+
+
+def test_ingest_links_empty_when_no_cross_refs(conn: facade.Conn) -> None:
+    """No cross-references -> no edges (and the link types still ensure cleanly)."""
+    store = ingest.ensure_schema(conn)
+    records = [_rec(1), _rec(2)]
+    for rec in records:
+        ingest.ingest_adr(conn, rec)
+    assert ingest.ingest_links(conn, records, store) == 0
+    assert _scan_links(conn) == 0
+
+
+def test_ensure_link_type_is_idempotent(conn: facade.Conn) -> None:
+    """Creating a link type twice recovers the same id (create; on EXISTS, look up)."""
+    ingest.ensure_schema(conn)
+    first = conn.ensure_link_type(ingest.SUPERSEDES_TYPE)
+    second = conn.ensure_link_type(ingest.SUPERSEDES_TYPE)
+    assert first != 0
+    assert first == second
+    # A never-defined type looks up as absent.
+    assert conn.link_type_id("never-defined") is None
+
+
+def test_ingest_links_corpus_smoke(conn: facade.Conn) -> None:
+    """The real selfdoc ADRs ingest and their cross-references land in $links."""
+    store = ingest.ensure_schema(conn)
+    records = ingest.ingest_dir(conn, _ADR_DIR, "selfdoc")
+    written = ingest.ingest_links(conn, records, store)
+    # The committed corpus has at least one cross-reference (ADR-0003/0005 cite others).
+    assert written >= 1
+    assert _scan_links(conn) == written
