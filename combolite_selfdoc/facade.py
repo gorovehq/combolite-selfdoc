@@ -50,6 +50,7 @@ CDB_OK = 0
 CDB_E_INVALID_ARG = -1
 CDB_E_UNSUPPORTED = -9
 CDB_E_NOT_FOUND = -11
+CDB_E_EXISTS = -14
 
 # ---- value types (include/combolite/cdb_value.h, 0-based sequential) ----
 TYPE_NULL = 0
@@ -78,6 +79,15 @@ DURABILITY_OFF = 3
 # ---- table layout ----
 LAYOUT_ROW = 0
 LAYOUT_COLUMN = 1
+
+# Link-type mirror enums (ADR-0044). Values match cdb_conn_link_cardinality /
+# cdb_conn_link_on_delete in the public header.
+CDB_CONN_LINK_CARD_1_1 = 1
+CDB_CONN_LINK_CARD_1_N = 2
+CDB_CONN_LINK_CARD_N_M = 3
+CDB_CONN_LINK_ON_DELETE_TOMBSTONE = 0
+CDB_CONN_LINK_ON_DELETE_CASCADE = 1
+CDB_CONN_LINK_ON_DELETE_REFUSE = 2
 
 # cdb_decimal_mode: COMPACT fits 128-bit; the default encoding this lane writes.
 DECIMAL_COMPACT = 1
@@ -263,6 +273,26 @@ class _Lib:
             POINTER(c_uint64),
         ]
         lib.cdb_conn_create_table.restype = c_int
+
+        # ADR-0044 (core #194): link-type authoring through the facade.
+        lib.cdb_conn_create_link_type.argtypes = [
+            c_void_p,
+            c_char_p,
+            c_size_t,
+            c_int,  # cardinality (CDB_CONN_LINK_CARD_*)
+            c_int,  # enforced (0/1)
+            c_int,  # on_delete (CDB_CONN_LINK_ON_DELETE_*)
+            POINTER(c_uint64),
+        ]
+        lib.cdb_conn_create_link_type.restype = c_int
+
+        lib.cdb_conn_link_type_id.argtypes = [
+            c_void_p,
+            c_char_p,
+            c_size_t,
+            POINTER(c_uint64),
+        ]
+        lib.cdb_conn_link_type_id.restype = c_int
 
         lib.cdb_conn_query.argtypes = [
             c_void_p,
@@ -571,6 +601,63 @@ class Conn:
         if st != CDB_OK:
             raise CdbStatusError(st, "cdb_conn_create_table")
         return store.value
+
+    def create_link_type(
+        self,
+        name: str,
+        cardinality: int = CDB_CONN_LINK_CARD_N_M,
+        enforced: bool = False,
+        on_delete: int = CDB_CONN_LINK_ON_DELETE_TOMBSTONE,
+    ) -> int:
+        """Define a link type and return its engine-assigned id (ADR-0044).
+
+        Raises :class:`CdbStatusError` with ``CDB_E_EXISTS`` if the name is
+        already a link type; recover an existing type's id with
+        :meth:`link_type_id`.
+        """
+        out = c_uint64(0)
+        nm = name.encode("utf-8")
+        st = self._lib._lib.cdb_conn_create_link_type(
+            self._h, nm, len(nm), cardinality, 1 if enforced else 0, on_delete, byref(out)
+        )
+        if st != CDB_OK:
+            raise CdbStatusError(st, "cdb_conn_create_link_type")
+        return out.value
+
+    def link_type_id(self, name: str) -> int | None:
+        """Return an existing link type's id by name, or ``None`` if absent.
+
+        The idempotent companion to :meth:`create_link_type` (create; on
+        ``CDB_E_EXISTS`` look up).
+        """
+        out = c_uint64(0)
+        nm = name.encode("utf-8")
+        st = self._lib._lib.cdb_conn_link_type_id(self._h, nm, len(nm), byref(out))
+        if st == CDB_E_NOT_FOUND:
+            return None
+        if st != CDB_OK:
+            raise CdbStatusError(st, "cdb_conn_link_type_id")
+        return out.value
+
+    def ensure_link_type(
+        self,
+        name: str,
+        cardinality: int = CDB_CONN_LINK_CARD_N_M,
+    ) -> int:
+        """Idempotently ensure a link type exists; return its id.
+
+        Creates it, or recovers the id if it already exists -- so a repeated
+        ingest over the same database is safe.
+        """
+        try:
+            return self.create_link_type(name, cardinality)
+        except CdbStatusError as exc:
+            if exc.status != CDB_E_EXISTS:
+                raise
+            existing = self.link_type_id(name)
+            if existing is None:  # pragma: no cover - EXISTS then missing is impossible
+                raise
+            return existing
 
     def query(self, cmbql: str) -> Query:
         """Compile and start a CMBQL read query; iterate the returned object."""

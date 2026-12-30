@@ -6,8 +6,16 @@ store (the full markdown, so the store round-trips back to the committed
 ``.md``). The spine's ``doc_entry`` column points at the body's engine-assigned
 entry id, recovered via the ``$entry_id`` pseudo-field after the insert.
 
-The ``$links`` cross-reference graph and the vector / time-series / enclave
-models are later slices (S2.2b / S4); see ``docs/dev/plan.md``.
+S2.2b adds the ``$links`` cross-reference graph: :func:`ingest_links` writes a
+``supersedes`` edge per :attr:`AdrRecord.supersedes` and a ``references`` edge per
+:attr:`AdrRecord.references`, between the spine rows (the ADR node is the spine
+row, whose store id is recoverable from ``create_table`` and whose entry id is the
+``$entry_id`` pseudo-field -- selfdoc ADR-0005). Edges are authored through the
+facade link-type API (core ADR-0044 / #194): ``cdb_conn_create_link_type`` returns
+the numeric type id that ``LINK <type> FROM store:entry TO store:entry`` needs.
+
+The vector / time-series / enclave models are later slices (S4); see
+``docs/dev/plan.md``.
 """
 
 from __future__ import annotations
@@ -99,3 +107,64 @@ def ingest_dir(conn: Conn, directory: str | Path, repo: str) -> list[AdrRecord]:
     for rec in records:
         ingest_adr(conn, rec)
     return records
+
+
+# $links cross-reference edge types (ADR-0002 §3 graph model): the active
+# "supersedes" relation and the generic cross-reference ("xref" in ADR-0002).
+SUPERSEDES_TYPE = "supersedes"
+REFERENCES_TYPE = "references"
+
+
+def _spine_entry_map(conn: Conn) -> dict[tuple[str, int], int]:
+    """Map each ``(repo, number)`` to its spine row's engine entry id.
+
+    The ADR node is the spine row (selfdoc ADR-0005); its entry id is the link
+    endpoint. Read via the ``$entry_id`` pseudo-field alongside the key columns.
+    """
+    rows = conn.query_rows(
+        f'SELECT repo, number, Field("$entry_id") FROM Scan({quote_str(SPINE_STORE)})'
+    )
+    out: dict[tuple[str, int], int] = {}
+    for row in rows:
+        repo, number, entry = row[0], row[1], row[2]
+        if isinstance(repo, str) and isinstance(number, int) and isinstance(entry, int):
+            out[(repo, number)] = entry
+    return out
+
+
+def ingest_links(conn: Conn, records: list[AdrRecord], spine_store: int) -> int:
+    """Write the ``$links`` cross-reference edges for already-ingested ``records``.
+
+    Call after :func:`ingest_dir` (every spine row must exist so a reference
+    resolves to an endpoint). ``spine_store`` is the id from :func:`ensure_schema`.
+    Ensures the two link types (idempotent), then for each record writes a
+    ``supersedes`` edge per :attr:`AdrRecord.supersedes` target and a
+    ``references`` edge per :attr:`AdrRecord.references` target, each from the
+    record's spine row to the target's. A reference to an ADR that is not in the
+    store (a dangling cross-reference) is skipped. Returns the number of edges
+    written.
+    """
+    supersedes_type = conn.ensure_link_type(SUPERSEDES_TYPE)
+    references_type = conn.ensure_link_type(REFERENCES_TYPE)
+    entries = _spine_entry_map(conn)
+    written = 0
+    for rec in records:
+        src = entries.get((rec.repo, rec.number))
+        if src is None:  # pragma: no cover - a record is always in the store
+            continue
+        edges: list[tuple[int, tuple[int, ...]]] = [
+            (supersedes_type, rec.supersedes),
+            (references_type, rec.references),
+        ]
+        for type_id, targets in edges:
+            for number in targets:
+                dst = entries.get((rec.repo, number))
+                if dst is None:
+                    continue  # dangling cross-reference: the target ADR is not stored
+                conn.exec(
+                    f"LINK {lit_int(type_id)} "
+                    f"FROM {lit_int(spine_store)}:{lit_int(src)} "
+                    f"TO {lit_int(spine_store)}:{lit_int(dst)};"
+                )
+                written += 1
+    return written
