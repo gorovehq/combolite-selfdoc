@@ -32,7 +32,9 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     public `cdb_conn_*` ABI (lane #2) + lane smoke tests: relational spine `create_table`,
     typed col-list INSERT read-back, document store, fail-closed (unknown column, malformed
     statement). `pyproject.toml` with ruff/mypy/pytest gates (all green). The `.so` is the
-    `studio-cpu` preset's `libcombolite.so`.
+    `studio-cuda` preset's `libcombolite.so` (GPU-accelerated vector work, Pascal sm_61
+    included; needs nvcc), with the `studio-cpu` build as the no-GPU fallback — `_find_library`
+    prefers an accelerated build when present, and the ABI is identical across presets.
   - **S2.2 — ADR parser + full ingest (next).** Parse `docs/adr/*.md` into the ADR-0002
     schema and write the spine row + document body + `$links` cross-reference edges.
 - **S3 — retrieval + generator + parity gate.** Read the DB → regenerate `docs/adr/*.md`;
