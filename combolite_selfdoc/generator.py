@@ -11,11 +11,11 @@ then confirm every committed file's exact bytes come back out. A divergence -- a
 body-lane truncation, re-encoding, a dropped or altered ADR -- is reported, and
 the gate (``tests/test_parity.py``) fails closed on a non-empty report.
 
-Matching is by ``(repo, number)`` on *content*, not filename: the committed
-filename/slug is not in the ADR-0002 schema, so regenerating the exact file *path*
-from the database is a later slice (it needs the source filename stored). The
-stated S3 property -- regenerated content == committed content -- is independent
-of that.
+Matching is by ``(repo, number)`` on *content*. S6a also stores each ADR's committed
+filename (``slug``) in the spine, so :func:`write_files` regenerates the exact file
+*paths* from the database and :func:`parity_report` guards the filename too (not just
+the content). The database is now the authored source, and ``docs/adr/*.md`` is a pure
+generation output (ADR-0001 flip).
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from pathlib import Path
 
 from .facade import Conn
 from .parser import parse_adr_file
-from .retrieve import get_body, list_adrs
+from .retrieve import get_body, get_meta, list_adrs
 
 
 def regenerate(conn: Conn, repo: str, number: int) -> str | None:
@@ -49,6 +49,34 @@ def regenerate_all(conn: Conn, repo: str) -> dict[int, str]:
         if body is not None:
             out[meta.number] = body
     return out
+
+
+def write_files(conn: Conn, out_dir: str | Path, repo: str) -> list[Path]:
+    """Regenerate every ADR of ``repo`` from the database into ``out_dir``.
+
+    The database is the authored source (ADR-0001); this makes ``docs/adr/*.md``
+    a pure generation output (S6a). Each ADR is written to ``out_dir/<slug>`` with
+    its stored body bytes, where ``slug`` is the committed filename captured at
+    ingest. An ADR with no stored slug is skipped (its path is not reproducible).
+
+    :param conn: an open connection to the authored store.
+    :param out_dir: the directory to write the generated files into.
+    :param repo: the repository whose ADRs to generate.
+    :returns: the written paths, sorted by ADR number.
+    """
+    directory = Path(out_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+    for meta in list_adrs(conn, repo):
+        if not meta.slug:
+            continue
+        body = get_body(conn, repo, meta.number)
+        if body is None:
+            continue
+        path = directory / meta.slug
+        path.write_text(body, encoding="utf-8")
+        written.append(path)
+    return written
 
 
 @dataclass(frozen=True)
@@ -77,6 +105,12 @@ def parity_report(conn: Conn, source_dir: str | Path, repo: str) -> list[ParityM
         regenerated = regenerate(conn, repo, record.number)
         if regenerated is None:
             mismatches.append(ParityMismatch(path, record.number, "absent from the store"))
-        elif regenerated != committed:
+            continue
+        if regenerated != committed:
             mismatches.append(ParityMismatch(path, record.number, "regenerated content differs"))
+        meta = get_meta(conn, repo, record.number)
+        if meta is not None and meta.slug != path.name:
+            mismatches.append(
+                ParityMismatch(path, record.number, f"stored slug {meta.slug!r} != filename")
+            )
     return mismatches

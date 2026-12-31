@@ -149,6 +149,15 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     `binding.py`) / #4 (direct C harness), then S6.
 - **S6 — source-of-truth flip.** DB becomes authored source; `.md` generation-only;
   external mirrors (codebase-memory, file memory) retire once parity holds.
+  - **S6a — filename in schema + file generation (DONE, 2026-12-31).** Closes the S3b
+    gap (slug not stored → no exact-path regen). Added a `slug` spine column (committed
+    filename; `AdrRecord.slug` from the source path; carried through ingest → `AdrMeta`);
+    `generator.write_files(conn, out_dir, repo)` regenerates the exact files from the DB;
+    `parity_report` now guards the **path** (stored slug == filename) as well as content.
+    ADR-0010; `tests/test_generate_files.py` (3, incl. a rename chaos lever); full suite
+    101. Lanes #1 (studio `binding.py`) / #4 (C harness) dropped — ADR-0003 facade-only
+    deprecated them (white-box `src/`). Next S6: a `generate` entry point / parity-gate CI
+    wiring, then mirror retirement once parity holds.
 
 ## Seed data
 

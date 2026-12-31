@@ -65,6 +65,15 @@ class AdrRecord:
     supersedes: tuple[int, ...] = field(default_factory=tuple)
     references: tuple[int, ...] = field(default_factory=tuple)
 
+    @property
+    def slug(self) -> str:
+        """The committed filename (e.g. ``0001-title.md``), from the source path.
+
+        Empty when parsed from text with no source path. Stored in the spine so
+        the exact file path is reproducible from the database (S6a).
+        """
+        return Path(self.source_path).name if self.source_path else ""
+
 
 def _normalize_status(raw: str) -> str:
     """Reduce a status line to its leading state word (lowercased)."""
