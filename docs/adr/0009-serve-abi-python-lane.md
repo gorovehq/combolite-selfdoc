@@ -101,3 +101,24 @@ enumeration with weight, duplicate → False, remove (+ second remove False), fu
 scan across types, and an enforced-1:1 type refusing a second edge. ruff (+D) /
 mypy-strict / pytest green; full suite 78. Next per-model slices: vector,
 time-series, enclave.
+
+## Update — S5.4: vector lane (2026-12-31)
+
+Extended `serve.py` with the vector model over the serve ABI 0.7 + 0.10
+(`cdbs_vec_*`):
+
+- `VEC_ELEM_*` (f32/f16/bf16/i8), `VEC_MEASURE_*`, and the vector bounds; the
+  `_VecHit` struct mirror and the public `VecHit` record (`_hit_from` converts).
+- `create_vector(name, dims, model, model_version, *, measure=COSINE)` (f32) and
+  `create_vector_typed(..., elem, ...)` — the embedding model + version are required.
+- `vec_insert(store, list[float])` / `vec_search(store, query, k) -> [VecHit]` on the
+  f32 path; `vec_insert_raw(store, bytes, dims)` / `vec_search_raw(store, bytes, dims,
+  k)` on the typed path.
+- The register split grew past the statement cap, so the vector signatures live in a
+  `_register_vec` helper called from `_register` (a deterministic lint gate drove the
+  refactor, not a suppression).
+
+`tests/test_serve_vector.py` (7): f32 create/insert/kNN with correct ordering,
+k bounded by vectors present, catalog model check, a typed-i8 raw round-trip, and
+fail-closed paths (unknown store, dims mismatch, zero k). ruff (+D) / mypy-strict /
+pytest green; full suite 85. Next per-model slices: time-series, enclave.
