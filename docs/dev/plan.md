@@ -66,7 +66,18 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     projection over traverse, which is the core#197 enhancement). `tests/test_graph_readback.py`
     now asserts the real read-back (replacing the strict-xfail tripwire). See ADR-0007.
 - **S4 — vector + time-series + enclave.** Semantic ADR search; decision-cadence series;
-  embargoed-ADR enclave. Closes the remaining ingest/retrieval points.
+  embargoed-ADR enclave. Closes the remaining ingest/retrieval points. Facade-support survey
+  + order in ADR-0008.
+  - **S4a — vector (`adr_vectors`, semantic search).** Fully facade-supported (no gap):
+    `cdb_conn_create_vector` + `cdb_value_write_vector` param + `vec_insert INTO VECTORS "s"
+    ($0, src, entry)` + `VectorSearch(Scan("s"), field: "$vector", near: $0, k:)`. Deterministic
+    `StubEmbedder` for hermetic tests; real model is an optional keyed path. Provenance:
+    `src = (body store, doc_entry)`. **Next.**
+  - **S4b — time-series (`adr_cadence`).** No `cdb_conn_create_timeseries` facade fn; confirm the
+    CMBQL create/append/downsample surface, else file a core gap first. Aggregates COUNT/SUM
+    (no RATE).
+  - **S4c — enclave (`embargoed`).** No `cdb_conn_create_enclave`; document-model-only + DB key
+    provider; expect a core facade gap + key handling. Last.
 - **S5 — lanes #3/#1/#4.** Extend serve's ABI per model (the JEV-stack Python lane);
   interim studio `binding.py` harness; direct C functional-test harness.
 - **S6 — source-of-truth flip.** DB becomes authored source; `.md` generation-only;
