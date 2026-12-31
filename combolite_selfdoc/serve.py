@@ -82,6 +82,17 @@ LINK_ON_DELETE_TOMBSTONE = 0
 LINK_ON_DELETE_CASCADE = 1
 LINK_ON_DELETE_REFUSE = 2
 
+# ---- vector model (ABI 0.7 / 0.10; cdbs_abi.h) ----
+VEC_ELEM_F32 = 0
+VEC_ELEM_F16 = 1
+VEC_ELEM_BF16 = 2
+VEC_ELEM_I8 = 3
+VEC_MEASURE_COSINE = 1
+VEC_MEASURE_DOT = 2
+MAX_VEC_DIMS = 4096
+MAX_VEC_K = 256
+MAX_VEC_MODEL_LEN = 64
+
 # ---- bounds (cdbs_abi.h; mirror for caller-side validation) ----
 MAX_KEY_LEN = 512
 MAX_VAL_LEN = 64 * 1024
@@ -211,6 +222,34 @@ class Link:
     tgt_store: int
     tgt_entry: int
     weight: float
+
+
+class _VecHit(Structure):
+    """Mirror of ``cdbs_vec_hit`` (cdbs_abi.h)."""
+
+    _fields_ = (
+        ("entry", c_uint64),
+        ("distance", c_double),
+        ("source_store", c_uint64),
+        ("source_entry", c_uint64),
+        ("source_state", c_uint32),
+    )
+
+
+@dataclass(frozen=True)
+class VecHit:
+    """One nearest-neighbour hit from a vector search.
+
+    :param entry: the matched vector's entry id.
+    :param distance: distance under the base measure (smaller is closer).
+    :param source_store: embedded-from store id (0 if none).
+    :param source_entry: embedded-from entry id (0 if none).
+    """
+
+    entry: int
+    distance: float
+    source_store: int
+    source_entry: int
 
 
 @dataclass(frozen=True)
@@ -384,6 +423,68 @@ def _register(lib: ctypes.CDLL) -> None:
     lib.cdbs_link_scan_next.argtypes = [c_void_p, POINTER(_Link), POINTER(_Link), POINTER(c_int)]
     lib.cdbs_link_scan_next.restype = c_int
 
+    _register_vec(lib)
+
+
+def _register_vec(lib: ctypes.CDLL) -> None:
+    """Declare the vector-lane ``cdbs_vec_*`` signatures on ``lib``.
+
+    :param lib: the loaded shared library.
+    """
+    f32p = POINTER(c_float)
+    hitp = POINTER(_VecHit)
+    lib.cdbs_vec_create.argtypes = [
+        c_void_p,
+        c_char_p,
+        c_size_t,
+        c_uint32,
+        c_uint32,
+        c_char_p,
+        c_size_t,
+        c_char_p,
+        c_size_t,
+        POINTER(c_uint64),
+    ]
+    lib.cdbs_vec_create.restype = c_int
+    lib.cdbs_vec_create_typed.argtypes = [
+        c_void_p,
+        c_char_p,
+        c_size_t,
+        c_uint32,
+        c_uint32,
+        c_uint32,
+        c_char_p,
+        c_size_t,
+        c_char_p,
+        c_size_t,
+        POINTER(c_uint64),
+    ]
+    lib.cdbs_vec_create_typed.restype = c_int
+    lib.cdbs_vec_insert.argtypes = [c_void_p, c_uint64, f32p, c_uint32, POINTER(c_uint64)]
+    lib.cdbs_vec_insert.restype = c_int
+    lib.cdbs_vec_insert_raw.argtypes = [c_void_p, c_uint64, c_void_p, c_uint32, POINTER(c_uint64)]
+    lib.cdbs_vec_insert_raw.restype = c_int
+    lib.cdbs_vec_search.argtypes = [
+        c_void_p,
+        c_uint64,
+        f32p,
+        c_uint32,
+        c_uint32,
+        hitp,
+        POINTER(c_uint32),
+    ]
+    lib.cdbs_vec_search.restype = c_int
+    lib.cdbs_vec_search_raw.argtypes = [
+        c_void_p,
+        c_uint64,
+        c_void_p,
+        c_uint32,
+        c_uint32,
+        hitp,
+        POINTER(c_uint32),
+    ]
+    lib.cdbs_vec_search_raw.restype = c_int
+
 
 _LIB_CACHE: dict[str, ctypes.CDLL] = {}
 
@@ -442,6 +543,20 @@ def _link_from(link: _Link) -> Link:
         tgt_store=link.tgt_store,
         tgt_entry=link.tgt_entry,
         weight=link.weight,
+    )
+
+
+def _hit_from(hit: _VecHit) -> VecHit:
+    """Convert a ``_VecHit`` struct into a public :class:`VecHit`.
+
+    :param hit: the C struct from a search.
+    :returns: the immutable public hit record.
+    """
+    return VecHit(
+        entry=hit.entry,
+        distance=hit.distance,
+        source_store=hit.source_store,
+        source_entry=hit.source_entry,
     )
 
 
@@ -866,6 +981,139 @@ class ServeStore:
                 return
             yield _link_from(out)
             prev = out
+
+    # ---- vector lane (ABI 0.7 / 0.10) -----------------------------------------
+
+    def create_vector(
+        self,
+        name: str,
+        dims: int,
+        model: str,
+        model_version: str,
+        *,
+        measure: int = VEC_MEASURE_COSINE,
+    ) -> int:
+        """Create an f32 vector store; returns its store id.
+
+        :param name: the store name (1..64 bytes).
+        :param dims: the dimension count (1..4096).
+        :param model: the embedding model name (required, 1..64 bytes).
+        :param model_version: the model version (required, 1..64 bytes).
+        :param measure: a ``VEC_MEASURE_*`` base distance.
+        :returns: the vector store id.
+        """
+        out = c_uint64(0)
+        mb, vb = model.encode(), model_version.encode()
+        _check(
+            self._lib.cdbs_vec_create(
+                self._handle(), name.encode(), len(name.encode()), dims, measure,
+                mb, len(mb), vb, len(vb), byref(out),
+            ),
+            "cdbs_vec_create",
+        )
+        return out.value
+
+    def create_vector_typed(
+        self,
+        name: str,
+        dims: int,
+        elem: int,
+        model: str,
+        model_version: str,
+        *,
+        measure: int = VEC_MEASURE_COSINE,
+    ) -> int:
+        """Create a vector store with an explicit element type; returns its id.
+
+        :param name: the store name (1..64 bytes).
+        :param dims: the dimension count (1..4096).
+        :param elem: a ``VEC_ELEM_*`` element type.
+        :param model: the embedding model name (required).
+        :param model_version: the model version (required).
+        :param measure: a ``VEC_MEASURE_*`` base distance.
+        :returns: the vector store id.
+        """
+        out = c_uint64(0)
+        mb, vb = model.encode(), model_version.encode()
+        _check(
+            self._lib.cdbs_vec_create_typed(
+                self._handle(), name.encode(), len(name.encode()), dims, elem, measure,
+                mb, len(mb), vb, len(vb), byref(out),
+            ),
+            "cdbs_vec_create_typed",
+        )
+        return out.value
+
+    def vec_insert(self, vec_store: int, vec: list[float]) -> int:
+        """Insert an f32 vector; returns the new entry id.
+
+        :param vec_store: an f32 vector store id.
+        :param vec: the embedding (its length is the store's dims).
+        :returns: the inserted entry id.
+        """
+        n = len(vec)
+        arr = (c_float * n)(*vec)
+        out = c_uint64(0)
+        _check(
+            self._lib.cdbs_vec_insert(self._handle(), vec_store, arr, n, byref(out)),
+            "cdbs_vec_insert",
+        )
+        return out.value
+
+    def vec_insert_raw(self, vec_store: int, elems: bytes, dims: int) -> int:
+        """Insert a typed vector from raw element bytes; returns the entry id.
+
+        :param vec_store: a typed vector store id.
+        :param elems: the raw element bytes (``dims`` * element size).
+        :param dims: the dimension count.
+        :returns: the inserted entry id.
+        """
+        buf = _buf(elems)
+        out = c_uint64(0)
+        _check(
+            self._lib.cdbs_vec_insert_raw(self._handle(), vec_store, buf, dims, byref(out)),
+            "cdbs_vec_insert_raw",
+        )
+        return out.value
+
+    def vec_search(self, vec_store: int, query: list[float], k: int) -> list[VecHit]:
+        """Search an f32 vector store for the k nearest neighbours.
+
+        :param vec_store: an f32 vector store id.
+        :param query: the f32 query vector.
+        :param k: the neighbour count (1..256).
+        :returns: hits, nearest first.
+        """
+        arr = (c_float * len(query))(*query)
+        hits = (_VecHit * k)()
+        n = c_uint32(k)
+        _check(
+            self._lib.cdbs_vec_search(
+                self._handle(), vec_store, arr, len(query), k, hits, byref(n)
+            ),
+            "cdbs_vec_search",
+        )
+        return [_hit_from(hits[i]) for i in range(n.value)]
+
+    def vec_search_raw(self, vec_store: int, query: bytes, dims: int, k: int) -> list[VecHit]:
+        """Search a typed vector store from raw query bytes for k neighbours.
+
+        :param vec_store: a typed vector store id.
+        :param query: the raw query element bytes.
+        :param dims: the dimension count.
+        :param k: the neighbour count (1..256).
+        :returns: hits, nearest first.
+        """
+        buf = _buf(query)
+        hits = (_VecHit * k)()
+        n = c_uint32(k)
+        _check(
+            self._lib.cdbs_vec_search_raw(
+                self._handle(), vec_store, buf, dims, k, hits, byref(n)
+            ),
+            "cdbs_vec_search_raw",
+        )
+        return [_hit_from(hits[i]) for i in range(n.value)]
 
     # ---- read-only inspection (ABI 0.5) ---------------------------------------
 

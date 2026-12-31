@@ -129,6 +129,11 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     False) / `link_remove` (absent → False), `links(entry, direction, type)` +
     `scan_links()`; `Link` record + `LINK_*` consts. ADR-0009 update; `tests/
     test_serve_graph.py` (7); full suite 78.
+  - **S5.4 — serve vector lane (DONE, 2026-12-31).** `serve.py` + the serve ABI 0.7 +
+    0.10: `create_vector` (f32) / `create_vector_typed` (`VEC_ELEM_*`), `vec_insert` /
+    `vec_search` (f32) and `vec_insert_raw` / `vec_search_raw` (typed); `VecHit` record
+    + `VEC_*` consts; `_register` split into `_register_vec` (lint-gate-driven). ADR-0009
+    update; `tests/test_serve_vector.py` (7); full suite 85.
 - **S6 — source-of-truth flip.** DB becomes authored source; `.md` generation-only;
   external mirrors (codebase-memory, file memory) retire once parity holds.
 
