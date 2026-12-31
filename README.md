@@ -52,8 +52,11 @@ An agent reads ADRs from the authored store (the `manage_adr` replacement — no
 python -m combolite_selfdoc list                 # all ADRs' metadata (JSON array)
 python -m combolite_selfdoc get --number 13      # one ADR: metadata + full body + edges
 python -m combolite_selfdoc outline --number 13  # heading tree (level/text/line)
+python -m combolite_selfdoc search --query "..." --k 5  # nearest ADRs (number/title/slug/score)
 ```
 
+`get` includes the ADR's `supersedes`/`superseded_by`/`references` edges; `search` uses a
+deterministic offline stub embedder (lane-proof, not semantic — a real model is pluggable).
 A missing ADR exits non-zero. Writing an ADR stays file-based (edit the `.md`, run
 `export`, commit both).
 

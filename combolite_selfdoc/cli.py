@@ -28,12 +28,13 @@ import json
 import re
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 from . import export as export_mod
 from . import generator, ingest, retrieve
+from .embed import StubEmbedder
 from .facade import BindingError, Conn
 from .ingest import BODY_MAX_BYTES
 from .parser import AdrParseError
@@ -158,10 +159,17 @@ def _read_store(adr_dir: str | Path, repo: str, export: str | Path | None) -> It
     with tempfile.TemporaryDirectory() as tmp:
         conn = Conn(str(Path(tmp) / "selfdoc"), create=True, max_record_bytes=BODY_MAX_BYTES)
         try:
+            spine = ingest.ensure_schema(conn)
             if use_export:
-                _build_from_export(conn, source)
+                records = export_mod.load_authored(conn, export_mod.read_export(source))
             else:
-                _build_store(conn, adr_dir, repo)
+                records = ingest.ingest_dir(conn, adr_dir, repo)
+            # The agent read surface needs the full graph + vector lanes, unlike the
+            # content-only parity builders: wire cross-reference edges and embeddings.
+            ingest.ingest_links(conn, records, spine)
+            embedder = StubEmbedder()
+            ingest.ensure_vector_schema(conn, embedder)
+            ingest.ingest_vectors(conn, records, embedder)
             yield conn
         finally:
             conn.close()
@@ -252,6 +260,36 @@ def cmd_outline(adr_dir: str | Path, repo: str, number: int, export: str | Path 
     return 0
 
 
+def cmd_search(
+    adr_dir: str | Path, repo: str, query: str, k: int, export: str | Path | None
+) -> int:
+    """Print the ``k`` nearest ADRs to ``query`` as JSON; return 1 on a bad query.
+
+    Uses the deterministic offline :class:`StubEmbedder` (same one used to build the
+    read store's vectors), so an ADR's own text retrieves that ADR exactly; a real
+    embedding model is a pluggable follow-up. Each hit carries number/title/slug/score.
+
+    :param adr_dir: the committed ADR directory (fallback source).
+    :param repo: the repository label.
+    :param query: the free-text query to embed and search.
+    :param k: the number of nearest hits to return (>= 1).
+    :param export: an explicit NDJSON export path, or None.
+    :returns: a process exit code (0 ok, 1 on a bad query or unusable corpus).
+    """
+    try:
+        with _read_store(adr_dir, repo, export) as conn:
+            hits = retrieve.semantic_search(conn, query, k=k)
+            results = [
+                {"number": h.adr.number, "title": h.adr.title, "slug": h.adr.slug, "score": h.score}
+                for h in hits
+            ]
+    except (AdrParseError, BindingError, OSError, ValueError) as exc:
+        print(f"search failed: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(results, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Parse arguments and dispatch a subcommand; return its exit code.
 
@@ -281,16 +319,19 @@ def main(argv: list[str] | None = None) -> int:
     out = sub.add_parser("outline", help="print one ADR's heading outline as JSON")
     out.add_argument("--number", type=int, required=True, help="ADR number")
     out.add_argument("--from-export", default=None, help="NDJSON authored export to read from")
+    sch = sub.add_parser("search", help="print the nearest ADRs to a query as JSON")
+    sch.add_argument("--query", required=True, help="free-text query")
+    sch.add_argument("--k", type=int, default=5, help="number of hits (>= 1)")
+    sch.add_argument("--from-export", default=None, help="NDJSON authored export to read from")
 
     args = parser.parse_args(argv)
-    if args.command == "check":
-        return cmd_check(args.adr_dir, args.repo, args.from_export)
-    if args.command == "export":
-        return cmd_export(args.adr_dir, args.out, args.repo)
-    if args.command == "get":
-        return cmd_get(args.adr_dir, args.repo, args.number, args.from_export)
-    if args.command == "list":
-        return cmd_list(args.adr_dir, args.repo, args.from_export)
-    if args.command == "outline":
-        return cmd_outline(args.adr_dir, args.repo, args.number, args.from_export)
-    return cmd_generate(args.adr_dir, args.out, args.repo, args.from_export)
+    dispatch: dict[str, Callable[[], int]] = {
+        "check": lambda: cmd_check(args.adr_dir, args.repo, args.from_export),
+        "export": lambda: cmd_export(args.adr_dir, args.out, args.repo),
+        "generate": lambda: cmd_generate(args.adr_dir, args.out, args.repo, args.from_export),
+        "get": lambda: cmd_get(args.adr_dir, args.repo, args.number, args.from_export),
+        "list": lambda: cmd_list(args.adr_dir, args.repo, args.from_export),
+        "outline": lambda: cmd_outline(args.adr_dir, args.repo, args.number, args.from_export),
+        "search": lambda: cmd_search(args.adr_dir, args.repo, args.query, args.k, args.from_export),
+    }
+    return dispatch[args.command]()
