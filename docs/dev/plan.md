@@ -78,11 +78,28 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     ADR-0046 (bound-param near). **Open gap:** `vec_insert` CMBQL can't carry provenance
     (`src_store`/`src_entry`); the consumer-side `adr_vec_map` stands in until a core 4-arg form
     lands (file against core).
-  - **S4b — time-series (`adr_cadence`).** No `cdb_conn_create_timeseries` facade fn; confirm the
-    CMBQL create/append/downsample surface, else file a core gap first. Aggregates COUNT/SUM
-    (no RATE).
-  - **S4c — enclave (`embargoed`).** No `cdb_conn_create_enclave`; document-model-only + DB key
-    provider; expect a core facade gap + key handling. Last.
+  - **S4b — time-series (`adr_cadence`). BLOCKED on combolite-core#202 (surveyed 2026-12-31).**
+    Series creation is unreachable through the facade: every CMBQL series-create form
+    (`CREATE SERIES` / `create_series(...)` / `series(...)`) calls `cdb_ts_series(..., def=NULL)`,
+    which is lookup-only — a new series needs a `cdb_ts_def` field schema (names/types/aggs) the
+    grammar can't express, so it returns `CDB_E_CORRUPT` (-13). Related: CMBQL `DOWNSAMPLE` can't
+    select an aggregate (`spec.field_aggs` stays 0), so COUNT/SUM cadence isn't expressible; the
+    windowed-count read path is unverified. Needs a core facade TS authoring surface
+    (`cdb_conn_create_ts_series(fields…)` and/or CMBQL field-def grammar + agg selector).
+  - **S4c — enclave (`embargoed`). BLOCKED on combolite-core#203 (surveyed 2026-12-31).**
+    Three facade gaps: (1) no key provisioning — `cdb_conn_config` has no `master_key_uri`/
+    `key_provider`, so `cdb_conn_open` can't supply the master key enclave keys resolve against
+    (foundational, security-sensitive); (2) no `CREATE STORE … IN ENCLAVE` CMBQL (core's
+    `cdb_db_create_store_in_enclave` is C-API, document-only); (3) no enclave-id capture
+    (`create_enclave` assigns from a counter; `cdb_conn_exec` returns status only). The enclave
+    verbs (`CREATE ENCLAVE KEY`, `open_enclave`, `ROTATE ENCLAVE`) exist but can't function
+    without provisioning + placement + id recovery.
+
+> **S4 PAUSED (2026-12-31).** S4a (vector) shipped; S4b and S4c are both blocked on core facade
+> authoring surfaces (#202, #203), each a real core slice, not a consumer one. 4 of 6 models are
+> dogfooded end to end (document, relational, graph, vector). Resume S4b/S4c after the core work
+> lands; the facade-reachability pattern held across every model (#194 link-type, #196 traverse,
+> #199 vector near:, #202 time-series, #203 enclave).
 - **S5 — lanes #3/#1/#4.** Extend serve's ABI per model (the JEV-stack Python lane);
   interim studio `binding.py` harness; direct C functional-test harness.
 - **S6 — source-of-truth flip.** DB becomes authored source; `.md` generation-only;

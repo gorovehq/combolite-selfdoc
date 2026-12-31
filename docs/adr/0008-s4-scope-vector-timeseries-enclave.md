@@ -67,3 +67,26 @@ engine-complete yet facade-unreachable.
   core facade addition with the consumer slice; they are gated on confirming/adding
   that surface. Each slice updates `docs/dev/plan.md` and the exercise-all-models
   invariant (ADR-0001) as it lands.
+
+## Update (2026-12-31): S4a shipped; S4b and S4c core-blocked; S4 paused
+
+- **S4a (vector) shipped** — combolite-core #200 / ADR-0046 made `VectorSearch near:`
+  accept a bound parameter (facade semantic search), and selfdoc #18 added the
+  `embed`/`ingest`/`retrieve` vector lane. Prediction held: vector was the supported
+  model, modulo the one `near`-param fix.
+- **S4b (time-series) BLOCKED — combolite-core#202.** The gap is larger than
+  "a create fn": series creation is unreachable because every CMBQL series-create
+  passes `cdb_ts_series(..., def=NULL)` (lookup-only), and a new series needs a
+  `cdb_ts_def` field schema the grammar can't express (`CDB_E_CORRUPT` -13). Plus
+  `DOWNSAMPLE` can't select an aggregate (no COUNT/SUM cadence) and the windowed read
+  is unverified.
+- **S4c (enclave) BLOCKED — combolite-core#203, and larger still.** Three facade gaps:
+  no key provisioning on `cdb_conn_config` (foundational, security-sensitive — the
+  master key can't be supplied through `cdb_conn_open`), no `CREATE STORE … IN ENCLAVE`
+  CMBQL, and no enclave-id capture.
+- **Decision: S4 is PAUSED.** Both remaining models need a core facade authoring
+  surface built first (#202, #203), each a real core slice. 4 of 6 models
+  (document, relational, graph, vector) are dogfooded end to end — the milestone.
+  Resume S4b/S4c once the core work lands. The facade-reachability pattern held across
+  every model surveyed (#194, #196, #199, #202, #203): the engine is complete; the
+  public facade is where consumer access is won or lost.
