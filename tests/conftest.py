@@ -12,7 +12,10 @@ import pytest
 # Make the package importable without an install step.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from combolite_selfdoc import facade  # noqa: E402
+from combolite_selfdoc import (
+    facade,  # noqa: E402
+    serve,  # noqa: E402
+)
 from combolite_selfdoc.ingest import BODY_MAX_BYTES  # noqa: E402
 
 
@@ -37,3 +40,24 @@ def conn(tmp_path: Path, lib_available: str) -> Iterator[facade.Conn]:
         yield c
     finally:
         c.close()
+
+
+@pytest.fixture(scope="session")
+def serve_lib_available() -> str:
+    """Resolve libcdbs_abi.so (the serve lane) or skip the serve suite."""
+    try:
+        return serve._find_serve_library(os.environ.get("CDBS_SERVE_LIB"))
+    except serve.BindingError as exc:
+        pytest.skip(str(exc))
+        raise  # unreachable; keeps type-checkers happy
+
+
+@pytest.fixture()
+def serve_store(tmp_path: Path, serve_lib_available: str) -> Iterator[serve.ServeStore]:
+    """A fresh serve-lane store over a throwaway database."""
+    base = str(tmp_path / "serve_selfdoc")
+    s = serve.ServeStore.open(base, "tenant_a", lib_path=serve_lib_available)
+    try:
+        yield s
+    finally:
+        s.close()

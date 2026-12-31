@@ -110,6 +110,15 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
 > engine was complete; the public facade was where consumer access was won.
 - **S5 — lanes #3/#1/#4.** Extend serve's ABI per model (the JEV-stack Python lane);
   interim studio `binding.py` harness; direct C functional-test harness.
+  - **S5.1 — serve-lane foundation (DONE, 2026-12-31).** `combolite_selfdoc/serve.py`:
+    a ctypes binding to the serve C ABI (`cdbs_*` in `libcdbs_abi.so`), the second
+    access lane. This slice binds the store lifecycle (`ServeStore.open`/`open_keyed`/
+    `close`), the KV document lane (`kv_put`/`get`/`delete`/`cas`/`count`/`keys`), and
+    the 0.5 inspection surface (`collections()` + `scan_rows()`). The serve per-model
+    ABI (`cdbs_*` 0.6→0.11) was built this campaign in combolite-serve (serve ADR-0017
+    →0023). ADR-0009; `tests/test_serve_lane.py` (12); build dep `libcdbs_abi.so`
+    (skips if unbuilt). Next S5.x: per-model serve lanes (graph/vector/ts/relational/
+    enclave), then lanes #1 (studio binding) / #4 (direct C harness).
 - **S6 — source-of-truth flip.** DB becomes authored source; `.md` generation-only;
   external mirrors (codebase-memory, file memory) retire once parity holds.
 
