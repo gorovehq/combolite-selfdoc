@@ -147,8 +147,8 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     enclave store). ADR-0009 update; `tests/test_serve_enclave.py` (6); full suite 98.
     **The serve-ABI Python lane now covers all six models.** Next: lanes #1 (studio
     `binding.py`) / #4 (direct C harness), then S6.
-- **S6 — source-of-truth flip.** DB becomes authored source; `.md` generation-only;
-  external mirrors (codebase-memory, file memory) retire once parity holds.
+- **S6 — source-of-truth flip (COMPLETE, 2026-12-31).** DB is the authored source;
+  `.md` is a parity-gated generation product; the external mirrors are retired.
   - **S6a — filename in schema + file generation (DONE, 2026-12-31).** Closes the S3b
     gap (slug not stored → no exact-path regen). Added a `slug` spine column (committed
     filename; `AdrRecord.slug` from the source path; carried through ingest → `AdrMeta`);
@@ -173,7 +173,14 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     closed), `generate --from-export`. A standing test keeps the committed export and
     `.md` in parity (adding ADR-0012 required re-exporting — the workflow exercising
     itself). ADR-0012; `tests/test_export.py` (5, hand-edit chaos lever); full suite 110.
-    Final S6: retire the external mirrors (codebase-memory `manage_adr`, file memory).
+  - **S6d — retire the external mirrors (DONE, 2026-12-31) — S6 COMPLETE.** The parity
+    gate is green on content (S3b) + path (S6a) + true-drift (S6c), the condition ADR-0001
+    set for demoting the external stores. ADR-0013 declares the in-repo authored store
+    (`docs/adr/*.md` + `_authored.ndjson`, parity-gated) the authoritative queryable source
+    of truth for combolite's own ADRs; codebase-memory `manage_adr` + file-memory mirrors
+    are retired to stopgap (demoted, not deleted — deletion is a separate confirmed step).
+    `memory-graph` untouched. Project-specific relaxation of `workflow-knowledge-base`.
+    No code change; the previously-owed codebase-memory ADR mirror is moot. Full suite 110.
 
 ## Seed data
 
