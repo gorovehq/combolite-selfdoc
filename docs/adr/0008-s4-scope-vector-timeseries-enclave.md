@@ -68,25 +68,30 @@ engine-complete yet facade-unreachable.
   that surface. Each slice updates `docs/dev/plan.md` and the exercise-all-models
   invariant (ADR-0001) as it lands.
 
-## Update (2026-12-31): S4a shipped; S4b and S4c core-blocked; S4 paused
+## Update (2026-12-31): S4a + S4b shipped; only S4c (enclave) remains, core-blocked (#203)
 
 - **S4a (vector) shipped** — combolite-core #200 / ADR-0046 made `VectorSearch near:`
   accept a bound parameter (facade semantic search), and selfdoc #18 added the
   `embed`/`ingest`/`retrieve` vector lane. Prediction held: vector was the supported
   model, modulo the one `near`-param fix.
-- **S4b (time-series) BLOCKED — combolite-core#202.** The gap is larger than
-  "a create fn": series creation is unreachable because every CMBQL series-create
-  passes `cdb_ts_series(..., def=NULL)` (lookup-only), and a new series needs a
-  `cdb_ts_def` field schema the grammar can't express (`CDB_E_CORRUPT` -13). Plus
-  `DOWNSAMPLE` can't select an aggregate (no COUNT/SUM cadence) and the windowed read
-  is unverified.
-- **S4c (enclave) BLOCKED — combolite-core#203, and larger still.** Three facade gaps:
+- **S4b (time-series) was BLOCKED — combolite-core#202; now SHIPPED (2026-12-31).** The
+  survey's gap was real and larger than "a create fn": series creation was unreachable
+  (every CMBQL series-create passed `cdb_ts_series(..., def=NULL)`, lookup-only) and the
+  points read surface was missing (`Scan` lists series, `cdb_ts_range` wasn't in the query
+  engine). Fixed across two core PRs — **#205/ADR-0047** (write: `cdb_conn_create_ts_store`,
+  `cdb_conn_create_ts_series` with a field schema, `APPEND … VALUE` object-encode fix) and
+  **#207/ADR-0048** (read: the `TimeSeries(store:, series:, from:, to:)` leaf query source,
+  point `$timestamp`). Consumer lane landed here: `facade.create_ts_store`/`create_ts_series`
+  (+ `ConnTsField`/`ConnTsConfig` mirrors), `ingest.ingest_cadence` (one point per ADR at its
+  date), `retrieve.cadence_points` (raw `$timestamp`) and `retrieve.cadence_count` (in-engine
+  count-in-range cadence); `tests/test_cadence.py` green. Deferred, not needed for cadence:
+  `DOWNSAMPLE` agg-selection and TS field-value projection (count-in-range covers cadence).
+- **S4c (enclave) remains BLOCKED — combolite-core#203, and larger still.** Three facade gaps:
   no key provisioning on `cdb_conn_config` (foundational, security-sensitive — the
   master key can't be supplied through `cdb_conn_open`), no `CREATE STORE … IN ENCLAVE`
   CMBQL, and no enclave-id capture.
-- **Decision: S4 is PAUSED.** Both remaining models need a core facade authoring
-  surface built first (#202, #203), each a real core slice. 4 of 6 models
-  (document, relational, graph, vector) are dogfooded end to end — the milestone.
-  Resume S4b/S4c once the core work lands. The facade-reachability pattern held across
-  every model surveyed (#194, #196, #199, #202, #203): the engine is complete; the
-  public facade is where consumer access is won or lost.
+- **Decision: S4 continues, enclave last.** **5 of 6 models** (document, relational, graph,
+  vector, time-series) are now dogfooded end to end. Only S4c (enclave) remains, blocked on a
+  real core facade slice (#203). The facade-reachability pattern held across every model landed
+  (#194, #196, #199, #205/#207): the engine is complete; the public facade is where consumer
+  access is won or lost — and #203 is the final facade gap.

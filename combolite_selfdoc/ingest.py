@@ -20,11 +20,20 @@ The vector / time-series / enclave models are later slices (S4); see
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .cmbql import lit_int, quote_str
 from .embed import Embedder, StubEmbedder
-from .facade import TYPE_INT, TYPE_STRING, Column, Conn, Vector
+from .facade import (
+    CDB_TS_SECONDS,
+    CDB_TYPE_F64,
+    TYPE_INT,
+    TYPE_STRING,
+    Column,
+    Conn,
+    Vector,
+)
 from .parser import AdrRecord, parse_adr_dir
 
 # CMBQL string literals cap at 512 bytes; spine values are all short, so they go
@@ -236,6 +245,76 @@ def ingest_vectors(conn: Conn, records: list[AdrRecord], embedder: Embedder | No
         conn.exec(
             f"INSERT INTO TABLE {quote_str(MAP_STORE)} (vec_entry, repo, number) VALUES ("
             f"{lit_int(vec_entry)}, {quote_str(rec.repo)}, {lit_int(rec.number)});"
+        )
+        written += 1
+    return written
+
+
+# --- S4b time-series (decision cadence) ------------------------------------
+# One point per ADR at its date: the series is the project's decision cadence
+# over time, read back in-engine by retrieve.cadence_count. A bare APPEND VALUE
+# targets field id 1 (core ADR-0047), so the series carries a single F64 field
+# with that id.
+TS_STORE = "adr_cadence"
+TS_SERIES = "decisions"
+_TS_FIELD_ID = 1
+
+
+def _date_to_epoch_s(date: str) -> int | None:
+    """Parse an ADR ``YYYY-MM-DD`` date to a UTC epoch-second, or None if unparseable."""
+    try:
+        dt = datetime.strptime(date.strip(), "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    except (ValueError, AttributeError):
+        return None
+    return int(dt.timestamp())
+
+
+def ensure_cadence_schema(conn: Conn) -> tuple[int, int]:
+    """Create the decision-cadence TS store and its one series (ADR-0008 S4b).
+
+    Returns ``(store_id, series_id)``. The store MUST come from the typed TS
+    create -- ``CREATE STORE ... MODEL timeseries`` makes an unusable generic
+    store (core ADR-0047); the series carries a single F64 field (id 1) so a bare
+    ``APPEND ... VALUE 1.0`` lands in it. Precision is seconds (ADR dates are
+    day-granular).
+    """
+    store = conn.create_ts_store(TS_STORE)
+    series = conn.create_ts_series(
+        TS_STORE, TS_SERIES, [(_TS_FIELD_ID, CDB_TYPE_F64)], precision=CDB_TS_SECONDS
+    )
+    return store, series
+
+
+def _cadence_series_id(conn: Conn) -> int:
+    """The decision series id (a Scan over a TS store lists its series as rows)."""
+    rows = conn.query_rows(f'SELECT Field("$entry_id") FROM Scan({quote_str(TS_STORE)})')
+    ids = [r[0] for r in rows if isinstance(r[0], int)]
+    if not ids:
+        raise RuntimeError("cadence series missing; call ensure_cadence_schema first")
+    return min(ids)
+
+
+def ingest_cadence(conn: Conn, records: list[AdrRecord], series: int | None = None) -> int:
+    """Append one cadence point per ADR at its date (ADR-0008 S4b).
+
+    Each ADR becomes one point; the series is the project's decision cadence,
+    queried in-engine by :func:`retrieve.cadence_count` / :func:`retrieve.cadence_points`.
+    The point timestamp is the date's UTC epoch-second plus the ADR number as a
+    sub-day offset, so several ADRs dated the same day stay distinct points
+    without leaving their day/month bucket. A record with an unparseable date is
+    skipped. The value is a constant ``1.0`` (one decision per point). Returns the
+    number of points written.
+    """
+    sid = series if series is not None else _cadence_series_id(conn)
+    written = 0
+    for rec in records:
+        base = _date_to_epoch_s(rec.date)
+        if base is None:
+            continue
+        ts = base + rec.number  # sub-day offset keeps same-day ADRs distinct
+        conn.exec(
+            f"APPEND INTO TIMESERIES {quote_str(TS_STORE)} SERIES {lit_int(sid)} "
+            f"TIME {lit_int(ts)} VALUE 1.0;"
         )
         written += 1
     return written

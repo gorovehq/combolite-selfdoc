@@ -78,14 +78,18 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     ADR-0046 (bound-param near). **Open gap:** `vec_insert` CMBQL can't carry provenance
     (`src_store`/`src_entry`); the consumer-side `adr_vec_map` stands in until a core 4-arg form
     lands (file against core).
-  - **S4b — time-series (`adr_cadence`). BLOCKED on combolite-core#202 (surveyed 2026-12-31).**
-    Series creation is unreachable through the facade: every CMBQL series-create form
-    (`CREATE SERIES` / `create_series(...)` / `series(...)`) calls `cdb_ts_series(..., def=NULL)`,
-    which is lookup-only — a new series needs a `cdb_ts_def` field schema (names/types/aggs) the
-    grammar can't express, so it returns `CDB_E_CORRUPT` (-13). Related: CMBQL `DOWNSAMPLE` can't
-    select an aggregate (`spec.field_aggs` stays 0), so COUNT/SUM cadence isn't expressible; the
-    windowed-count read path is unverified. Needs a core facade TS authoring surface
-    (`cdb_conn_create_ts_series(fields…)` and/or CMBQL field-def grammar + agg selector).
+  - **S4b — time-series (`adr_cadence`, decision cadence). DONE (2026-12-31).** The core
+    blockers (#202) were fixed in two core PRs: #205/ADR-0047 added the TS authoring surface
+    (`cdb_conn_create_ts_store`/`cdb_conn_create_ts_series` with a field schema, and the
+    `APPEND … VALUE` object-encode fix), and #207/ADR-0048 added the `TimeSeries(store:, series:,
+    from:, to:)` leaf query source exposing each point's `$timestamp`. Consumer side:
+    `facade.create_ts_store`/`create_ts_series` + `ConnTsField`/`ConnTsConfig` mirrors;
+    `ingest.ingest_cadence` appends one point per ADR at its date (epoch-second + ADR-number
+    sub-day offset so same-day ADRs stay distinct); `retrieve.cadence_points` reads raw
+    `$timestamp`s and `retrieve.cadence_count` counts decisions in a `[from, to)` window
+    in-engine (`TimeSeries | aggregate(count(*))`). `tests/test_cadence.py` (4 tests) green.
+    Deferred (not needed for cadence): CMBQL `DOWNSAMPLE` agg-selection and TS field-value
+    projection (count-in-range covers cadence; cf. core #197).
   - **S4c — enclave (`embargoed`). BLOCKED on combolite-core#203 (surveyed 2026-12-31).**
     Three facade gaps: (1) no key provisioning — `cdb_conn_config` has no `master_key_uri`/
     `key_provider`, so `cdb_conn_open` can't supply the master key enclave keys resolve against
@@ -95,11 +99,13 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     verbs (`CREATE ENCLAVE KEY`, `open_enclave`, `ROTATE ENCLAVE`) exist but can't function
     without provisioning + placement + id recovery.
 
-> **S4 PAUSED (2026-12-31).** S4a (vector) shipped; S4b and S4c are both blocked on core facade
-> authoring surfaces (#202, #203), each a real core slice, not a consumer one. 4 of 6 models are
-> dogfooded end to end (document, relational, graph, vector). Resume S4b/S4c after the core work
-> lands; the facade-reachability pattern held across every model (#194 link-type, #196 traverse,
-> #199 vector near:, #202 time-series, #203 enclave).
+> **S4 status (updated 2026-12-31).** S4a (vector) and S4b (time-series) shipped; the #202 core
+> blockers were fixed (core #205/ADR-0047 + #207/ADR-0048). **5 of 6 models are dogfooded end to
+> end** (document, relational, graph, vector, time-series). **S4c (enclave) remains BLOCKED on
+> combolite-core#203** — a real core slice (key provisioning + `CREATE STORE … IN ENCLAVE` CMBQL +
+> enclave-id capture), not consumer work. The facade-reachability pattern held across every model
+> landed so far (#194 link-type, #196 traverse, #199 vector near:, #205/#207 time-series); #203
+> (enclave) is the last gap.
 - **S5 — lanes #3/#1/#4.** Extend serve's ABI per model (the JEV-stack Python lane);
   interim studio `binding.py` harness; direct C functional-test harness.
 - **S6 — source-of-truth flip.** DB becomes authored source; `.md` generation-only;
