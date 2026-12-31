@@ -134,6 +134,11 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     `vec_search` (f32) and `vec_insert_raw` / `vec_search_raw` (typed); `VecHit` record
     + `VEC_*` consts; `_register` split into `_register_vec` (lint-gate-driven). ADR-0009
     update; `tests/test_serve_vector.py` (7); full suite 85.
+  - **S5.5 — serve time-series lane (DONE, 2026-12-31).** `serve.py` + the serve ABI
+    0.8: `create_timeseries`, `ts_series` (create/lookup → `(id, created)`), `ts_append`
+    (atomic point batch), `ts_range` (generator over half-open `[from, to)`, oldest
+    first, auto-paged on `next`); `TS_*` consts; `_register_ts` helper. ADR-0009 update;
+    `tests/test_serve_timeseries.py` (7); full suite 92.
 - **S6 — source-of-truth flip.** DB becomes authored source; `.md` generation-only;
   external mirrors (codebase-memory, file memory) retire once parity holds.
 

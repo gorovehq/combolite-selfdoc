@@ -93,6 +93,13 @@ MAX_VEC_DIMS = 4096
 MAX_VEC_K = 256
 MAX_VEC_MODEL_LEN = 64
 
+# ---- time-series model (ABI 0.8; cdbs_abi.h) ----
+TS_SECONDS = 0
+TS_MILLIS = 1
+TS_MICROS = 2
+TS_NANOS = 3
+MAX_TS_BATCH = 1024
+
 # ---- bounds (cdbs_abi.h; mirror for caller-side validation) ----
 MAX_KEY_LEN = 512
 MAX_VAL_LEN = 64 * 1024
@@ -424,6 +431,44 @@ def _register(lib: ctypes.CDLL) -> None:
     lib.cdbs_link_scan_next.restype = c_int
 
     _register_vec(lib)
+    _register_ts(lib)
+
+
+def _register_ts(lib: ctypes.CDLL) -> None:
+    """Declare the time-series ``cdbs_ts_*`` signatures on ``lib``.
+
+    :param lib: the loaded shared library.
+    """
+    i64p = POINTER(c_int64)
+    f64p = POINTER(c_double)
+    lib.cdbs_ts_create.argtypes = [c_void_p, c_char_p, c_size_t, POINTER(c_uint64)]
+    lib.cdbs_ts_create.restype = c_int
+    lib.cdbs_ts_series.argtypes = [
+        c_void_p,
+        c_uint64,
+        c_char_p,
+        c_size_t,
+        c_uint32,
+        c_int,
+        POINTER(c_uint64),
+        POINTER(c_int),
+    ]
+    lib.cdbs_ts_series.restype = c_int
+    lib.cdbs_ts_append.argtypes = [c_void_p, c_uint64, c_uint64, i64p, f64p, c_uint32]
+    lib.cdbs_ts_append.restype = c_int
+    lib.cdbs_ts_range.argtypes = [
+        c_void_p,
+        c_uint64,
+        c_uint64,
+        c_int64,
+        c_int64,
+        i64p,
+        f64p,
+        c_uint32,
+        POINTER(c_uint32),
+        POINTER(c_int64),
+    ]
+    lib.cdbs_ts_range.restype = c_int
 
 
 def _register_vec(lib: ctypes.CDLL) -> None:
@@ -1114,6 +1159,89 @@ class ServeStore:
             "cdbs_vec_search_raw",
         )
         return [_hit_from(hits[i]) for i in range(n.value)]
+
+    # ---- time-series lane (ABI 0.8) -------------------------------------------
+
+    def create_timeseries(self, name: str) -> int:
+        """Create a time-series store; returns its store id.
+
+        :param name: the store name (1..64 bytes).
+        :returns: the time-series store id.
+        """
+        out = c_uint64(0)
+        _check(
+            self._lib.cdbs_ts_create(self._handle(), name.encode(), len(name.encode()), byref(out)),
+            "cdbs_ts_create",
+        )
+        return out.value
+
+    def ts_series(
+        self, ts_store: int, name: str, *, precision: int = TS_SECONDS, create: bool = True
+    ) -> tuple[int, bool]:
+        """Create or look up a named series; returns (series_id, created).
+
+        :param ts_store: a time-series store id.
+        :param name: the series name.
+        :param precision: a ``TS_*`` timestamp precision.
+        :param create: create the series if absent.
+        :returns: the series id and whether it was created this call.
+        """
+        out = c_uint64(0)
+        created = c_int(0)
+        _check(
+            self._lib.cdbs_ts_series(
+                self._handle(), ts_store, name.encode(), len(name.encode()),
+                precision, 1 if create else 0, byref(out), byref(created),
+            ),
+            "cdbs_ts_series",
+        )
+        return out.value, bool(created.value)
+
+    def ts_append(self, ts_store: int, series: int, points: list[tuple[int, float]]) -> None:
+        """Append (timestamp, value) points to a series atomically.
+
+        :param ts_store: a time-series store id.
+        :param series: a series id.
+        :param points: (ts, value) points (1..1024 per call).
+        """
+        n = len(points)
+        ts_arr = (c_int64 * n)(*(p[0] for p in points))
+        val_arr = (c_double * n)(*(p[1] for p in points))
+        _check(
+            self._lib.cdbs_ts_append(self._handle(), ts_store, series, ts_arr, val_arr, n),
+            "cdbs_ts_append",
+        )
+
+    def ts_range(
+        self, ts_store: int, series: int, from_ts: int, to_ts: int, *, batch: int = MAX_TS_BATCH
+    ) -> Iterator[tuple[int, float]]:
+        """Read points with ``from_ts <= ts < to_ts``, oldest first (auto-paged).
+
+        :param ts_store: a time-series store id.
+        :param series: a series id.
+        :param from_ts: inclusive lower timestamp.
+        :param to_ts: exclusive upper timestamp.
+        :param batch: points per underlying call (1..1024).
+        :returns: an iterator of (timestamp, value).
+        """
+        h = self._handle()
+        out_ts = (c_int64 * batch)()
+        out_val = (c_double * batch)()
+        cursor = from_ts
+        while cursor < to_ts:
+            n = c_uint32(0)
+            nxt = c_int64(0)
+            _check(
+                self._lib.cdbs_ts_range(
+                    h, ts_store, series, cursor, to_ts, out_ts, out_val, batch, byref(n), byref(nxt)
+                ),
+                "cdbs_ts_range",
+            )
+            for i in range(n.value):
+                yield out_ts[i], out_val[i]
+            if n.value == 0 or nxt.value <= cursor:
+                return
+            cursor = nxt.value
 
     # ---- read-only inspection (ABI 0.5) ---------------------------------------
 
