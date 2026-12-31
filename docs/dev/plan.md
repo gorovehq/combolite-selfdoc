@@ -181,6 +181,11 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     are retired to stopgap (demoted, not deleted — deletion is a separate confirmed step).
     `memory-graph` untouched. Project-specific relaxation of `workflow-knowledge-base`.
     No code change; the previously-owed codebase-memory ADR mirror is moot. Full suite 110.
+- **Parser property-fuzz (DONE, 2026-12-31).** Closes the standing chaos-coverage gap:
+  `tests/test_parser_fuzz.py` (Hypothesis, pinned dev dep) proves the parser's fail-closed
+  contract over arbitrary input (typed `AdrParseError` or a well-formed record — never an
+  untyped exception / hang / garbage), plus determinism, round-trip, and cross-ref
+  properties. ADR-0014; full suite 114.
 
 ## Seed data
 
