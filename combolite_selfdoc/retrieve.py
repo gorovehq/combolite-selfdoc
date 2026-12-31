@@ -26,7 +26,9 @@ from .ingest import (
     REFERENCES_TYPE,
     SPINE_STORE,
     SUPERSEDES_TYPE,
+    TS_STORE,
     VEC_STORE,
+    _cadence_series_id,
 )
 
 
@@ -260,3 +262,39 @@ def semantic_search(
         dist = float(score) if isinstance(score, (int, float)) else 0.0
         hits.append(SearchHit(adr=meta, score=dist))
     return hits
+
+
+def cadence_points(conn: Conn, series: int | None = None) -> list[int]:
+    """Return the decision-cadence point timestamps, oldest first (ADR-0008 S4b).
+
+    Reads the series' points through the engine ``TimeSeries`` leaf source (core
+    ADR-0048), projecting each point's ``$timestamp``. One timestamp per ADR
+    ingested by :func:`ingest.ingest_cadence`.
+    """
+    sid = series if series is not None else _cadence_series_id(conn)
+    rows = conn.query_rows(
+        f'SELECT Field("$timestamp") FROM TimeSeries(store: {quote_str(TS_STORE)}, '
+        f"series: {lit_int(sid)})"
+    )
+    return sorted(int(r[0]) for r in rows if isinstance(r[0], int))
+
+
+def cadence_count(
+    conn: Conn, from_s: int, to_s: int, series: int | None = None
+) -> int:
+    """Count decision-cadence points in ``[from_s, to_s)`` -- a cadence bucket.
+
+    In-engine count-in-range: the ``TimeSeries`` leaf (core ADR-0048) bounded by
+    ``from``/``to``, aggregated by ``count(*)``. ``from_s``/``to_s`` are UTC
+    epoch-seconds (matching :func:`ingest.ingest_cadence`). Returns the number of
+    decisions in the window.
+    """
+    sid = series if series is not None else _cadence_series_id(conn)
+    rows = conn.query_rows(
+        f"SELECT n FROM TimeSeries(store: {quote_str(TS_STORE)}, series: {lit_int(sid)}, "
+        f"from: {lit_int(from_s)}, to: {lit_int(to_s)}) | aggregate(n: count(*))"
+    )
+    if not rows:
+        return 0
+    val = rows[0][0]
+    return int(val) if isinstance(val, int) else 0

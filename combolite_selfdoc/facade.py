@@ -36,6 +36,7 @@ from ctypes import (
     c_size_t,
     c_uint,
     c_uint8,
+    c_uint16,
     c_uint32,
     c_uint64,
     c_void_p,
@@ -102,6 +103,22 @@ CDB_CONN_VEC_HAMMING = 4
 
 # cdb_decimal_mode: COMPACT fits 128-bit; the default encoding this lane writes.
 DECIMAL_COMPACT = 1
+
+# cdb_value_type (cdb_value.h) -- the field value types the TS lane uses.
+CDB_TYPE_INT = 2
+CDB_TYPE_F64 = 3
+# Time-series precision (cdb_ts_precision, cdb_value.h).
+CDB_TS_SECONDS = 0
+CDB_TS_MILLIS = 1
+CDB_TS_MICROS = 2
+CDB_TS_NANOS = 3
+# Late-point handling (cdb_conn_ts_late_mode mirror).
+CDB_CONN_TS_LATE_ACCEPT = 0
+CDB_CONN_TS_LATE_WITHIN = 1
+CDB_CONN_TS_LATE_REJECT = 2
+CDB_CONN_TS_LATE_HOLD = 3
+# Must track the engine's CDB_CONN_TS_MAX_FIELDS (compile-time-asserted there).
+CDB_CONN_TS_MAX_FIELDS = 16
 
 _QUERY_ERR_MSG_CAP = 128
 # Oversized opaque buffer for a cdb_value_writer (fields + its frame stack).
@@ -173,6 +190,27 @@ class ConnVecConfig(Structure):
         ("model_len", c_size_t),
         ("model_version", c_char_p),
         ("model_version_len", c_size_t),
+    ]
+
+
+class ConnTsField(Structure):
+    """Mirror of ``cdb_conn_ts_field`` (a time-series field: id + value type)."""
+
+    _fields_ = [
+        ("id", c_uint64),
+        ("type", c_uint8),
+    ]
+
+
+class ConnTsConfig(Structure):
+    """Mirror of ``cdb_conn_ts_config`` (the facade TS series-create shape)."""
+
+    _fields_ = [
+        ("precision", c_uint8),
+        ("window", c_int64),
+        ("change_of_value", c_int),
+        ("nfields", c_uint16),
+        ("fields", ConnTsField * CDB_CONN_TS_MAX_FIELDS),
     ]
 
 
@@ -308,6 +346,27 @@ class _Lib:
             POINTER(c_uint64),
         ]
         lib.cdb_conn_create_vector.restype = c_int
+
+        # ADR-0047 (core #205): time-series authoring through the facade.
+        lib.cdb_conn_create_ts_store.argtypes = [
+            c_void_p,
+            c_char_p,
+            c_size_t,
+            c_int,
+            c_int64,
+            POINTER(c_uint64),
+        ]
+        lib.cdb_conn_create_ts_store.restype = c_int
+        lib.cdb_conn_create_ts_series.argtypes = [
+            c_void_p,
+            c_char_p,
+            c_size_t,
+            c_char_p,
+            c_size_t,
+            POINTER(ConnTsConfig),
+            POINTER(c_uint64),
+        ]
+        lib.cdb_conn_create_ts_series.restype = c_int
 
         # ADR-0044 (core #194): link-type authoring through the facade.
         lib.cdb_conn_create_link_type.argtypes = [
@@ -765,6 +824,64 @@ class Conn:
         if st != CDB_OK:
             raise CdbStatusError(st, "cdb_conn_create_vector")
         return store.value
+
+    def create_ts_store(
+        self,
+        name: str,
+        late_mode: int = CDB_CONN_TS_LATE_ACCEPT,
+        lateness: int = 0,
+    ) -> int:
+        """Create an (empty) time-series store and return its id (ADR-0047 S4b).
+
+        A usable TS store comes from this typed create, not ``exec("CREATE STORE
+        ... MODEL timeseries")`` (which makes a generic, unusable store). Add
+        series with :meth:`create_ts_series`.
+        """
+        store = c_uint64(0)
+        nm = name.encode("utf-8")
+        st = self._lib._lib.cdb_conn_create_ts_store(
+            self._h, nm, len(nm), late_mode, lateness, byref(store)
+        )
+        if st != CDB_OK:
+            raise CdbStatusError(st, "cdb_conn_create_ts_store")
+        return store.value
+
+    def create_ts_series(
+        self,
+        store: str,
+        name: str,
+        fields: Iterable[tuple[int, int]],
+        precision: int = CDB_TS_MILLIS,
+        window: int = 0,
+    ) -> int:
+        """Create (or return) a series in a TS store and return its id (ADR-0047).
+
+        ``fields`` is an iterable of ``(field_id, value_type)`` pairs, ids strictly
+        increasing. A bare ``APPEND ... VALUE x`` targets field id 1, so a cadence
+        series uses a single field with id 1. Append points with
+        ``exec("APPEND INTO TIMESERIES ... SERIES <id> TIME <t> VALUE <v>")`` and
+        read them with ``TimeSeries(store:, series:, ...)``.
+        """
+        cfg = ConnTsConfig()
+        cfg.precision = precision
+        cfg.window = window
+        cfg.change_of_value = 0
+        field_list = list(fields)
+        if not field_list or len(field_list) > CDB_CONN_TS_MAX_FIELDS:
+            raise CdbStatusError(-1, "create_ts_series", "nfields out of range")
+        cfg.nfields = len(field_list)
+        for i, (fid, ftype) in enumerate(field_list):
+            cfg.fields[i].id = fid
+            cfg.fields[i].type = ftype
+        series = c_uint64(0)
+        sb = store.encode("utf-8")
+        nb = name.encode("utf-8")
+        st = self._lib._lib.cdb_conn_create_ts_series(
+            self._h, sb, len(sb), nb, len(nb), byref(cfg), byref(series)
+        )
+        if st != CDB_OK:
+            raise CdbStatusError(st, "cdb_conn_create_ts_series")
+        return series.value
 
     def create_link_type(
         self,
