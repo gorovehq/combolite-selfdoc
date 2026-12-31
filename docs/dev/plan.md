@@ -186,6 +186,11 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
   read-only, fail-closed, facade-only, no 8000-char body cap — the `manage_adr` read
   replacement an agent shells to. Built on `retrieve.py` (#6, closed). `tests/test_agent_cli.py`
   (5). Follow-ups keep #7 open: `search` (needs embedder) + `graph_query`, and an MCP wrapper.
+- **Agent search + graph read store (DONE, 2026-12-31) — #7 cont.** ADR-0016: `_read_store`
+  now builds the cross-reference graph (`ingest_links`) + vector lane (`ingest_vectors`),
+  fixing `get`'s always-empty edges; adds `search --query/--k` (JSON nearest hits via
+  `VectorSearch` + deterministic `StubEmbedder`, fail-closed `k`). `tests/test_agent_cli.py`
+  → 8. Still open on #7: a real keyed embedder, a `graph_query` verb, and an MCP wrapper.
 - **Parser property-fuzz (DONE, 2026-12-31).** Closes the standing chaos-coverage gap:
   `tests/test_parser_fuzz.py` (Hypothesis, pinned dev dep) proves the parser's fail-closed
   contract over arbitrary input (typed `AdrParseError` or a well-formed record — never an
