@@ -142,3 +142,30 @@ round-trip, half-open upper-bound exclusion, paging with a batch smaller than th
 data, catalog model check, and fail-closed paths (absent series with `create=False`,
 unknown store). ruff (+D) / mypy-strict / pytest green; full suite 92. Next per-model
 slice: enclave.
+
+## Update — S5.6: enclave lane (2026-12-31) — serve lane complete
+
+Extended `serve.py` with the enclave model over the serve ABI 0.11 (`cdbs_enclave_*`),
+registered via `_register_enclave` — the **last** of the six data models:
+
+- `MAX_KEYREF_LEN`; `enclave_create(key_ref) -> id`, `enclave_open(id)`,
+  `enclave_create_doc_store(name, enclave_id) -> store`, `enclave_doc_put(store,
+  body) -> entry`, `enclave_doc_get(store, entry) -> bytes` (size-probe then sized
+  read, like `kv_get`).
+- The enclave lane requires a **master-keyed** store — `open_keyed` (bound in S5.1).
+  Keys are `env://VAR` references (the built-in hex key provider), never inline keys
+  (master §5 / `workflow-secrets`). Without a master key every enclave call fails
+  `CDBS_E_SECURITY`.
+- `enclave_doc_put` passes the body bytes straight through; serve wraps them in the
+  canonical `{1: binary}` value the engine's doc insert requires.
+
+`tests/test_serve_enclave.py` (6): keyed round-trip, the **confidentiality boundary**
+(a public row scan of an enclave store → `CDBS_E_SECURITY`; the enclave store absent
+from the public catalog), no-master-key → `SECURITY`, an over-long key reference →
+`TOO_LARGE`, and an unknown entry → `NOT_FOUND`. ruff (+D) / mypy-strict / pytest
+green; full suite 98.
+
+**The serve-ABI Python lane now covers all six ADR-0002 models** — document (S5.1),
+relational (S5.2), graph (S5.3), vector (S5.4), time-series (S5.5), enclave (S5.6) —
+plus the 0.5 inspection surface. Next (plan S5): the remaining access lanes — #1 the
+studio `binding.py` harness and #4 the direct C functional-test harness.

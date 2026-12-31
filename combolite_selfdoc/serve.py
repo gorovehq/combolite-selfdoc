@@ -100,6 +100,9 @@ TS_MICROS = 2
 TS_NANOS = 3
 MAX_TS_BATCH = 1024
 
+# ---- enclave model (ABI 0.11; cdbs_abi.h) ----
+MAX_KEYREF_LEN = 256
+
 # ---- bounds (cdbs_abi.h; mirror for caller-side validation) ----
 MAX_KEY_LEN = 512
 MAX_VAL_LEN = 64 * 1024
@@ -432,6 +435,38 @@ def _register(lib: ctypes.CDLL) -> None:
 
     _register_vec(lib)
     _register_ts(lib)
+    _register_enclave(lib)
+
+
+def _register_enclave(lib: ctypes.CDLL) -> None:
+    """Declare the enclave ``cdbs_enclave_*`` signatures on ``lib``.
+
+    :param lib: the loaded shared library.
+    """
+    u8p = POINTER(ctypes.c_uint8)
+    lib.cdbs_enclave_create.argtypes = [c_void_p, c_char_p, c_size_t, POINTER(c_uint64)]
+    lib.cdbs_enclave_create.restype = c_int
+    lib.cdbs_enclave_open.argtypes = [c_void_p, c_uint64]
+    lib.cdbs_enclave_open.restype = c_int
+    lib.cdbs_enclave_create_doc_store.argtypes = [
+        c_void_p,
+        c_char_p,
+        c_size_t,
+        c_uint64,
+        POINTER(c_uint64),
+    ]
+    lib.cdbs_enclave_create_doc_store.restype = c_int
+    lib.cdbs_enclave_doc_put.argtypes = [c_void_p, c_uint64, u8p, c_size_t, POINTER(c_uint64)]
+    lib.cdbs_enclave_doc_put.restype = c_int
+    lib.cdbs_enclave_doc_get.argtypes = [
+        c_void_p,
+        c_uint64,
+        c_uint64,
+        u8p,
+        c_size_t,
+        POINTER(c_size_t),
+    ]
+    lib.cdbs_enclave_doc_get.restype = c_int
 
 
 def _register_ts(lib: ctypes.CDLL) -> None:
@@ -1242,6 +1277,84 @@ class ServeStore:
             if n.value == 0 or nxt.value <= cursor:
                 return
             cursor = nxt.value
+
+    # ---- enclave lane (ABI 0.11) ----------------------------------------------
+
+    def enclave_create(self, key_ref: str) -> int:
+        """Create an enclave keyed by ``key_ref``; returns its enclave id.
+
+        Requires a store opened with :meth:`open_keyed` (a master key); otherwise
+        every enclave call fails ``CDBS_E_SECURITY``.
+
+        :param key_ref: an enclave key reference (``env://VAR``, 1..256 bytes).
+        :returns: the enclave id.
+        """
+        out = c_uint64(0)
+        kb = key_ref.encode()
+        _check(
+            self._lib.cdbs_enclave_create(self._handle(), kb, len(kb), byref(out)),
+            "cdbs_enclave_create",
+        )
+        return out.value
+
+    def enclave_open(self, enclave_id: int) -> None:
+        """Open an existing enclave so its stores can be created/used.
+
+        :param enclave_id: the enclave id.
+        """
+        _check(self._lib.cdbs_enclave_open(self._handle(), enclave_id), "cdbs_enclave_open")
+
+    def enclave_create_doc_store(self, name: str, enclave_id: int) -> int:
+        """Create a document store inside an open enclave; returns its store id.
+
+        :param name: the store name (1..64 bytes).
+        :param enclave_id: an open enclave id.
+        :returns: the enclave document store id.
+        """
+        out = c_uint64(0)
+        _check(
+            self._lib.cdbs_enclave_create_doc_store(
+                self._handle(), name.encode(), len(name.encode()), enclave_id, byref(out)
+            ),
+            "cdbs_enclave_create_doc_store",
+        )
+        return out.value
+
+    def enclave_doc_put(self, enc_store: int, body: bytes) -> int:
+        """Insert an encrypted document; returns the new entry id.
+
+        :param enc_store: an enclave document store id.
+        :param body: the document bytes (serve wraps them canonically).
+        :returns: the inserted entry id.
+        """
+        out = c_uint64(0)
+        bb = _buf(body)
+        st = self._lib.cdbs_enclave_doc_put(self._handle(), enc_store, bb, len(body), byref(out))
+        _check(st, "cdbs_enclave_doc_put")
+        return out.value
+
+    def enclave_doc_get(self, enc_store: int, entry: int) -> bytes:
+        """Read an encrypted document back as its original bytes.
+
+        Uses a size probe then a sized read, so no fixed cap is assumed.
+
+        :param enc_store: an enclave document store id.
+        :param entry: the document entry id.
+        :returns: the decrypted document bytes.
+        """
+        h = self._handle()
+        need = c_size_t(0)
+        st = self._lib.cdbs_enclave_doc_get(h, enc_store, entry, None, 0, byref(need))
+        if st == CDBS_OK:
+            return b""
+        if st != CDBS_E_BUFFER_TOO_SMALL:
+            raise ServeError(st, "cdbs_enclave_doc_get")
+        out = (ctypes.c_uint8 * need.value)()
+        _check(
+            self._lib.cdbs_enclave_doc_get(h, enc_store, entry, out, need.value, byref(need)),
+            "cdbs_enclave_doc_get",
+        )
+        return bytes(out[: need.value])
 
     # ---- read-only inspection (ABI 0.5) ---------------------------------------
 
