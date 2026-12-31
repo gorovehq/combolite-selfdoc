@@ -122,3 +122,23 @@ Extended `serve.py` with the vector model over the serve ABI 0.7 + 0.10
 k bounded by vectors present, catalog model check, a typed-i8 raw round-trip, and
 fail-closed paths (unknown store, dims mismatch, zero k). ruff (+D) / mypy-strict /
 pytest green; full suite 85. Next per-model slices: time-series, enclave.
+
+## Update — S5.5: time-series lane (2026-12-31)
+
+Extended `serve.py` with the time-series model over the serve ABI 0.8 (`cdbs_ts_*`),
+registered via a `_register_ts` helper:
+
+- `TS_*` precision constants and `MAX_TS_BATCH`.
+- `create_timeseries(name)`, `ts_series(store, name, *, precision=SECONDS,
+  create=True) -> (series_id, created)`.
+- `ts_append(store, series, [(ts, value), ...])` — atomic; splits the points into the
+  parallel `int64[]` / `double[]` the ABI takes.
+- `ts_range(store, series, from_ts, to_ts, *, batch=1024)` — a generator over the
+  half-open `[from, to)` range, oldest first, **auto-paged** on the ABI's `next`
+  continuation timestamp (stops when `next` reaches `to` or stops advancing).
+
+`tests/test_serve_timeseries.py` (7): idempotent series lookup, append + range
+round-trip, half-open upper-bound exclusion, paging with a batch smaller than the
+data, catalog model check, and fail-closed paths (absent series with `create=False`,
+unknown store). ruff (+D) / mypy-strict / pytest green; full suite 92. Next per-model
+slice: enclave.
