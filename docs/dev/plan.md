@@ -139,6 +139,14 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     (atomic point batch), `ts_range` (generator over half-open `[from, to)`, oldest
     first, auto-paged on `next`); `TS_*` consts; `_register_ts` helper. ADR-0009 update;
     `tests/test_serve_timeseries.py` (7); full suite 92.
+  - **S5.6 — serve enclave lane (DONE, 2026-12-31) — serve lane complete.** `serve.py`
+    + the serve ABI 0.11: `enclave_create` / `enclave_open` /
+    `enclave_create_doc_store` / `enclave_doc_put` / `enclave_doc_get` (needs a
+    master-keyed `open_keyed` store; `env://` key refs; without a key → `SECURITY`);
+    `_register_enclave`. Confidentiality boundary tested (public scan/catalog refuse the
+    enclave store). ADR-0009 update; `tests/test_serve_enclave.py` (6); full suite 98.
+    **The serve-ABI Python lane now covers all six models.** Next: lanes #1 (studio
+    `binding.py`) / #4 (direct C harness), then S6.
 - **S6 — source-of-truth flip.** DB becomes authored source; `.md` generation-only;
   external mirrors (codebase-memory, file memory) retire once parity holds.
 
