@@ -48,10 +48,11 @@ class AdrMeta:
     status: str
     date: str
     doc_entry: int
+    slug: str = ""
 
 
 def _row_to_meta(row: Row) -> AdrMeta:
-    """Build an :class:`AdrMeta` from a spine ``SELECT`` row (6 columns)."""
+    """Build an :class:`AdrMeta` from a spine ``SELECT`` row (7 columns)."""
     return AdrMeta(
         repo=str(row[0]),
         number=int(row[1]),  # type: ignore[call-overload]
@@ -59,14 +60,16 @@ def _row_to_meta(row: Row) -> AdrMeta:
         status=str(row[3]),
         date=str(row[4]),
         doc_entry=int(row[5]),  # type: ignore[call-overload]
+        slug=str(row[6]),
     )
+
+
+_SPINE_PROJECTION = "repo, number, title, status, date, doc_entry, slug"
 
 
 def _spine_rows(conn: Conn) -> list[Row]:
-    """All spine rows as ``[repo, number, title, status, date, doc_entry]``."""
-    return conn.query_rows(
-        f"SELECT repo, number, title, status, date, doc_entry FROM Scan({quote_str(SPINE_STORE)})"
-    )
+    """All spine rows as ``[repo, number, title, status, date, doc_entry, slug]``."""
+    return conn.query_rows(f"SELECT {_SPINE_PROJECTION} FROM Scan({quote_str(SPINE_STORE)})")
 
 
 def get_meta(conn: Conn, repo: str, number: int) -> AdrMeta | None:
@@ -77,7 +80,7 @@ def get_meta(conn: Conn, repo: str, number: int) -> AdrMeta | None:
     ``(repo, number)``), so a number shared across repos resolves unambiguously.
     """
     rows = conn.query_rows(
-        "SELECT repo, number, title, status, date, doc_entry "
+        f"SELECT {_SPINE_PROJECTION} "
         f"FROM Scan({quote_str(SPINE_STORE)}) WHERE number == {lit_int(number)}"
     )
     for row in rows:
@@ -134,14 +137,14 @@ def _entry_meta_index(conn: Conn) -> tuple[dict[tuple[str, int], int], dict[int,
     seed and a reached entry id back into an :class:`AdrMeta`.
     """
     rows = conn.query_rows(
-        'SELECT repo, number, title, status, date, doc_entry, Field("$entry_id") '
+        f'SELECT {_SPINE_PROJECTION}, Field("$entry_id") '
         f"FROM Scan({quote_str(SPINE_STORE)})"
     )
     key_to_entry: dict[tuple[str, int], int] = {}
     entry_to_meta: dict[int, AdrMeta] = {}
     for row in rows:
         meta = _row_to_meta(row)
-        entry = row[6]
+        entry = row[7]
         if isinstance(entry, int):
             key_to_entry[(meta.repo, meta.number)] = entry
             entry_to_meta[entry] = meta

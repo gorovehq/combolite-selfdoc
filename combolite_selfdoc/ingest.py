@@ -58,6 +58,7 @@ _SPINE_COLUMNS = [
     Column("status", TYPE_STRING),
     Column("date", TYPE_STRING),
     Column("doc_entry", TYPE_INT),
+    Column("slug", TYPE_STRING),
 ]
 
 
@@ -104,9 +105,10 @@ def ingest_adr(conn: Conn, rec: AdrRecord) -> int:
     doc_entry = _newest_body_entry(conn)
     conn.exec(
         f"INSERT INTO TABLE {quote_str(SPINE_STORE)} "
-        f"(repo, number, title, status, date, doc_entry) VALUES ("
+        f"(repo, number, title, status, date, doc_entry, slug) VALUES ("
         f"{_spine_literal(rec.repo)}, {lit_int(rec.number)}, {_spine_literal(rec.title)}, "
-        f"{_spine_literal(rec.status)}, {_spine_literal(rec.date)}, {lit_int(doc_entry)});"
+        f"{_spine_literal(rec.status)}, {_spine_literal(rec.date)}, {lit_int(doc_entry)}, "
+        f"{_spine_literal(rec.slug)});"
     )
     return doc_entry
 
