@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import ctypes
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from ctypes import (
     POINTER,
     Structure,
@@ -30,6 +30,7 @@ from ctypes import (
     c_char,
     c_char_p,
     c_double,
+    c_float,
     c_int,
     c_int64,
     c_size_t,
@@ -88,6 +89,16 @@ CDB_CONN_LINK_CARD_N_M = 3
 CDB_CONN_LINK_ON_DELETE_TOMBSTONE = 0
 CDB_CONN_LINK_ON_DELETE_CASCADE = 1
 CDB_CONN_LINK_ON_DELETE_REFUSE = 2
+
+# Vector element type (cdb_vector_elem, cdb_value.h) -- F32 is all this lane uses.
+CDB_VEC_F32 = 0
+# Vector distance measure for a collection (cdb_conn_vec_measure mirror). Semantic
+# ADR search uses cosine distance (1 - cosine similarity).
+CDB_CONN_VEC_BASE = 0
+CDB_CONN_VEC_COSINE = 1
+CDB_CONN_VEC_DOT = 2
+CDB_CONN_VEC_EUCLIDEAN = 3
+CDB_CONN_VEC_HAMMING = 4
 
 # cdb_decimal_mode: COMPACT fits 128-bit; the default encoding this lane writes.
 DECIMAL_COMPACT = 1
@@ -148,6 +159,20 @@ class ConnTableDef(Structure):
         ("layout", c_int),
         ("group_rows", c_uint32),
         ("chunk_cap", c_uint32),
+    ]
+
+
+class ConnVecConfig(Structure):
+    """Mirror of ``cdb_conn_vec_config`` (the facade vector-create shape)."""
+
+    _fields_ = [
+        ("elem", c_int),
+        ("dims", c_uint32),
+        ("measure", c_int),
+        ("model", c_char_p),
+        ("model_len", c_size_t),
+        ("model_version", c_char_p),
+        ("model_version_len", c_size_t),
     ]
 
 
@@ -274,6 +299,16 @@ class _Lib:
         ]
         lib.cdb_conn_create_table.restype = c_int
 
+        # Vector-collection authoring through the facade (ADR-0008 S4a).
+        lib.cdb_conn_create_vector.argtypes = [
+            c_void_p,
+            c_char_p,
+            c_size_t,
+            POINTER(ConnVecConfig),
+            POINTER(c_uint64),
+        ]
+        lib.cdb_conn_create_vector.restype = c_int
+
         # ADR-0044 (core #194): link-type authoring through the facade.
         lib.cdb_conn_create_link_type.argtypes = [
             c_void_p,
@@ -312,6 +347,17 @@ class _Lib:
         lib.cdb_value_read.argtypes = [c_void_p, c_size_t, c_int, POINTER(CdbValue)]
         lib.cdb_value_read.restype = c_int
 
+        # Bind a typed parameter to a compiled read query ($0, $1, ...) before
+        # iteration; user data stays a typed param, never interpolated into text.
+        lib.cdb_query_bind.argtypes = [
+            c_void_p,
+            c_uint32,
+            c_char_p,
+            c_size_t,
+            POINTER(CdbValue),
+        ]
+        lib.cdb_query_bind.restype = c_int
+
         # Writer functions, used to build bound parameters (the uncapped,
         # injection-safe value lane; CMBQL string literals cap at 512 bytes).
         lib.cdb_value_writer_init.argtypes = [c_void_p, c_void_p, c_size_t, c_int, c_int]
@@ -320,6 +366,11 @@ class _Lib:
         lib.cdb_value_write_string.restype = c_int
         lib.cdb_value_write_int.argtypes = [c_void_p, c_int64]
         lib.cdb_value_write_int.restype = c_int
+        # Vector value writer: elems are host-order float32 for CDB_VEC_F32.
+        lib.cdb_value_write_vector.argtypes = [c_void_p, c_int, c_uint64, c_void_p]
+        lib.cdb_value_write_vector.restype = c_int
+        lib.cdb_value_write_binary.argtypes = [c_void_p, c_void_p, c_size_t]
+        lib.cdb_value_write_binary.restype = c_int
         lib.cdb_value_writer_len.argtypes = [c_void_p]
         lib.cdb_value_writer_len.restype = c_size_t
 
@@ -381,9 +432,12 @@ class Row:
 class Query:
     """An executing streaming query; iterate to get :class:`Row` objects."""
 
-    def __init__(self, lib: _Lib, handle: c_void_p) -> None:
+    def __init__(self, lib: _Lib, handle: c_void_p, keepalive: list[object] | None = None) -> None:
         self._lib = lib
         self._h = handle
+        # Bound-param backing buffers must outlive the query (cdb_query_bind keeps
+        # pointers into them for variable-size values).
+        self._keepalive = keepalive or []
 
     def __iter__(self) -> Query:
         return self
@@ -456,6 +510,27 @@ def _decode_column(lib: ctypes.CDLL, kind: int, data: c_void_p, length: int) -> 
     return decoder(val) if decoder is not None else raw
 
 
+class Vector:
+    """A float32 embedding, bound as a ``$N`` parameter.
+
+    Used for ``vec_insert`` (the stored embedding) and ``VectorSearch(... near: $N)``
+    (the query embedding). Encoded via ``cdb_value_write_vector`` as ``CDB_VEC_F32``;
+    the dimension count is ``len(data)`` and must match the collection's ``dims``.
+    """
+
+    __slots__ = ("data",)
+
+    def __init__(self, data: Iterable[float]) -> None:
+        """Build a vector from an iterable of floats (at least one dimension)."""
+        self.data: tuple[float, ...] = tuple(float(x) for x in data)
+        if not self.data:
+            raise ValueError("Vector must have at least one dimension")
+
+    def __len__(self) -> int:
+        """Return the dimension count."""
+        return len(self.data)
+
+
 def _build_param(lib: ctypes.CDLL, value: object) -> tuple[CdbValue, object]:
     """Encode a Python ``int``/``str`` into a ``cdb_value`` bound parameter.
 
@@ -480,6 +555,34 @@ def _build_param(lib: ctypes.CDLL, value: object) -> tuple[CdbValue, object]:
         )
         if lib.cdb_value_write_string(byref(writer), data, len(data)) != CDB_OK:
             raise CdbStatusError(CDB_E_INVALID_ARG, "cdb_value_write_string")
+    elif isinstance(value, Vector):
+        # vec_insert reads its payload via reg_get_str (STRING/BINARY only), and
+        # cdb_vec_insert then decodes those bytes as an encoded vector value. So
+        # encode the vector value first, then wrap those bytes in a BINARY value:
+        # the binary payload the engine reads back IS the encoded vector.
+        dims = len(value.data)
+        vec_buf = (c_char * (dims * 4 + 64))()
+        lib.cdb_value_writer_init(
+            byref(writer), byref(vec_buf), len(vec_buf), ORDER_LITTLE, DECIMAL_COMPACT
+        )
+        elems = (c_float * dims)(*value.data)
+        if lib.cdb_value_write_vector(byref(writer), CDB_VEC_F32, dims, byref(elems)) != CDB_OK:
+            raise CdbStatusError(CDB_E_INVALID_ARG, "cdb_value_write_vector")
+        vec_len = lib.cdb_value_writer_len(byref(writer))
+        bin_writer = (c_char * _WRITER_BUF_SIZE)()
+        enc = (c_char * (vec_len + 64))()
+        lib.cdb_value_writer_init(
+            byref(bin_writer), byref(enc), len(enc), ORDER_LITTLE, DECIMAL_COMPACT
+        )
+        if lib.cdb_value_write_binary(byref(bin_writer), byref(vec_buf), vec_len) != CDB_OK:
+            raise CdbStatusError(CDB_E_INVALID_ARG, "cdb_value_write_binary")
+        elen = lib.cdb_value_writer_len(byref(bin_writer))
+        val = CdbValue()
+        if lib.cdb_value_read(byref(enc), elen, ORDER_LITTLE, byref(val)) != CDB_OK:
+            raise CdbStatusError(CDB_E_INVALID_ARG, "cdb_value_read (vector param)")
+        val.start = ctypes.cast(enc, c_void_p)
+        val.encoded_len = elen
+        return val, enc
     else:
         raise TypeError(f"unsupported parameter type: {type(value).__name__}")
     elen = lib.cdb_value_writer_len(byref(writer))
@@ -492,6 +595,34 @@ def _build_param(lib: ctypes.CDLL, value: object) -> tuple[CdbValue, object]:
     val.start = ctypes.cast(enc, c_void_p)
     val.encoded_len = elen
     return val, enc
+
+
+def _build_bind_param(lib: ctypes.CDLL, value: object) -> tuple[CdbValue, object]:
+    """Encode a parameter for the READ lane (``cdb_query_bind``).
+
+    Differs from :func:`_build_param` only for :class:`Vector`: ``VectorSearch(...
+    near: $N)`` wants a vector-typed value (the engine decodes it as the query
+    embedding), whereas ``vec_insert`` reads raw bytes and needs the binary-wrapped
+    form. ``int``/``str`` encode identically, so delegate those.
+    """
+    if isinstance(value, Vector):
+        dims = len(value.data)
+        enc = (c_char * (dims * 4 + 64))()
+        writer = (c_char * _WRITER_BUF_SIZE)()
+        lib.cdb_value_writer_init(
+            byref(writer), byref(enc), len(enc), ORDER_LITTLE, DECIMAL_COMPACT
+        )
+        elems = (c_float * dims)(*value.data)
+        if lib.cdb_value_write_vector(byref(writer), CDB_VEC_F32, dims, byref(elems)) != CDB_OK:
+            raise CdbStatusError(CDB_E_INVALID_ARG, "cdb_value_write_vector")
+        elen = lib.cdb_value_writer_len(byref(writer))
+        val = CdbValue()
+        if lib.cdb_value_read(byref(enc), elen, ORDER_LITTLE, byref(val)) != CDB_OK:
+            raise CdbStatusError(CDB_E_INVALID_ARG, "cdb_value_read (vector bind)")
+        val.start = ctypes.cast(enc, c_void_p)
+        val.encoded_len = elen
+        return val, enc
+    return _build_param(lib, value)
 
 
 class Conn:
@@ -602,6 +733,39 @@ class Conn:
             raise CdbStatusError(st, "cdb_conn_create_table")
         return store.value
 
+    def create_vector(
+        self,
+        name: str,
+        dims: int,
+        measure: int = CDB_CONN_VEC_COSINE,
+        model: str = "",
+        model_version: str = "",
+    ) -> int:
+        """Create a float32 vector collection and return its store id (ADR-0008 S4a).
+
+        ``dims`` is the embedding dimension (1..65535); ``measure`` the distance
+        (default cosine). ``model``/``model_version`` record provenance of the
+        embedding model. Author vectors with ``exec("vec_insert INTO VECTORS ...",
+        [Vector(...)])`` and search with ``VectorSearch(..., near: $0)``.
+        """
+        cfg = ConnVecConfig()
+        cfg.elem = CDB_VEC_F32
+        cfg.dims = dims
+        cfg.measure = measure
+        model_b = model.encode("utf-8")
+        version_b = model_version.encode("utf-8")
+        cfg.model = model_b or None
+        cfg.model_len = len(model_b)
+        cfg.model_version = version_b or None
+        cfg.model_version_len = len(version_b)
+        store = c_uint64(0)
+        nm = name.encode("utf-8")
+        st = self._lib._lib.cdb_conn_create_vector(self._h, nm, len(nm), byref(cfg), byref(store))
+        # model_b/version_b stay referenced through the call (cfg holds pointers).
+        if st != CDB_OK:
+            raise CdbStatusError(st, "cdb_conn_create_vector")
+        return store.value
+
     def create_link_type(
         self,
         name: str,
@@ -659,19 +823,33 @@ class Conn:
                 raise
             return existing
 
-    def query(self, cmbql: str) -> Query:
-        """Compile and start a CMBQL read query; iterate the returned object."""
+    def query(self, cmbql: str, params: list[object] | None = None) -> Query:
+        """Compile and start a CMBQL read query; iterate the returned object.
+
+        ``params`` bind ``$0``, ``$1``, ... as typed values (never interpolated):
+        a :class:`Vector` binds as the query embedding for ``VectorSearch(... near:
+        $N)``; ``int``/``str`` bind as scalars. Binding happens before iteration.
+        """
+        lib = self._lib._lib
         err = QueryError()
         blob = cmbql.encode("utf-8")
         handle = c_void_p(0)
-        st = self._lib._lib.cdb_conn_query(self._h, blob, len(blob), byref(handle), byref(err))
+        st = lib.cdb_conn_query(self._h, blob, len(blob), byref(handle), byref(err))
         if st != CDB_OK:
             raise CdbStatusError(st, "cdb_conn_query", err.text())
-        return Query(self._lib, handle)
+        keepalive: list[object] = []
+        for i, p in enumerate(params or []):
+            val, backing = _build_bind_param(lib, p)
+            keepalive.append(backing)
+            bst = lib.cdb_query_bind(handle, i, None, 0, byref(val))
+            if bst != CDB_OK:
+                lib.cdb_query_close(handle)
+                raise CdbStatusError(bst, "cdb_query_bind")
+        return Query(self._lib, handle, keepalive)
 
-    def query_rows(self, cmbql: str) -> list[Row]:
+    def query_rows(self, cmbql: str, params: list[object] | None = None) -> list[Row]:
         """Convenience: run a query and materialize all rows."""
-        q = self.query(cmbql)
+        q = self.query(cmbql, params)
         try:
             return list(q)
         finally:
