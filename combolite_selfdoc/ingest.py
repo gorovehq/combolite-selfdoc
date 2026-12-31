@@ -23,7 +23,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from .cmbql import lit_int, quote_str
-from .facade import TYPE_INT, TYPE_STRING, Column, Conn
+from .embed import Embedder, StubEmbedder
+from .facade import TYPE_INT, TYPE_STRING, Column, Conn, Vector
 from .parser import AdrRecord, parse_adr_dir
 
 # CMBQL string literals cap at 512 bytes; spine values are all short, so they go
@@ -167,4 +168,74 @@ def ingest_links(conn: Conn, records: list[AdrRecord], spine_store: int) -> int:
                     f"TO {lit_int(spine_store)}:{lit_int(dst)};"
                 )
                 written += 1
+    return written
+
+
+# ---- Vector model (ADR-0002 §4 / ADR-0008 S4a): semantic ADR search. ----
+VEC_STORE = "adr_vectors"
+# vec_insert through the facade cannot carry provenance (the CMBQL grammar takes
+# only (store, data); src_store/src_entry need a 4-arg form core does not expose
+# yet), so a consumer-side map links each vector entry back to its ADR. This IS
+# the provenance, authored right after the insert (the single-writer newest-entry
+# pattern). A future core enhancement could fold it into the vector record.
+MAP_STORE = "adr_vec_map"
+
+_MAP_COLUMNS = [
+    Column("vec_entry", TYPE_INT, not_null=True),
+    Column("repo", TYPE_STRING, not_null=True),
+    Column("number", TYPE_INT, not_null=True),
+]
+
+
+def ensure_vector_schema(conn: Conn, embedder: Embedder) -> int:
+    """Create the vector collection and its entry->ADR map (idempotent per db).
+
+    ``embedder`` fixes the collection's dimension and records its model/version as
+    the collection's provenance. Returns the vector store id.
+    """
+    store = conn.create_vector(
+        VEC_STORE,
+        embedder.dims,
+        model=embedder.model,
+        model_version=embedder.model_version,
+    )
+    conn.create_table(MAP_STORE, _MAP_COLUMNS, primary_key=[0])
+    return store
+
+
+def _newest_vector_entry(conn: Conn) -> int:
+    """Return the highest vector entry id (the one just inserted, single-writer)."""
+    rows = conn.query_rows(f'SELECT Field("$entry_id") FROM Scan({quote_str(VEC_STORE)})')
+    ids = [r[0] for r in rows if isinstance(r[0], int)]
+    return max(ids) if ids else 0
+
+
+def _embed_text(rec: AdrRecord) -> str:
+    """The text embedded for an ADR: its title and body (deterministic per record)."""
+    return f"{rec.title}\n{rec.markdown}"
+
+
+def ingest_vectors(conn: Conn, records: list[AdrRecord], embedder: Embedder | None = None) -> int:
+    """Embed each ADR and write it to the vector collection, mapping back to the ADR.
+
+    Call after :func:`ensure_vector_schema` (same ``embedder``). For each record:
+    embed its title+body, ``vec_insert`` the embedding, then record ``(vec_entry,
+    repo, number)`` in the map so a search hit (a vector entry id) resolves to its
+    ADR. Returns the number of vectors written. Defaults to a :class:`StubEmbedder`
+    (deterministic, offline).
+    """
+    emb = embedder or StubEmbedder()
+    written = 0
+    for rec in records:
+        vec = emb.embed(_embed_text(rec))
+        conn.exec(
+            f"vec_insert INTO VECTORS ({quote_str(VEC_STORE)}, $0);",
+            params=[Vector(vec)],
+        )
+        vec_entry = _newest_vector_entry(conn)
+        conn.exec(
+            f"INSERT INTO TABLE {quote_str(MAP_STORE)} (vec_entry, repo, number) VALUES ("
+            f"{lit_int(vec_entry)}, {quote_str(rec.repo)}, {lit_int(rec.number)});"
+        )
+        written += 1
     return written

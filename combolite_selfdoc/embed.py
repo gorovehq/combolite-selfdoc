@@ -1,0 +1,101 @@
+"""Embedding of ADR text into vectors for semantic search (ADR-0008 S4a).
+
+The ingest/search code depends on the :class:`Embedder` protocol, not a specific
+model, so a real embedding model (external, keyed) can be dropped in later without
+touching the vector lane. The default :class:`StubEmbedder` is **deterministic and
+offline** -- no network, no API key -- which keeps tests hermetic (topic-testing,
+workflow-secrets): the same text always maps to the same unit vector, so an ADR's
+own text retrieves that ADR as the nearest hit (an exact vector match).
+
+A stub hash embedding carries no real semantic similarity; it exercises the lane
+(create -> embed -> vec_insert -> VectorSearch -> map back), which is selfdoc's
+job (ADR-0001). Swapping in a real model is an :class:`Embedder` implementation.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import struct
+from typing import Protocol, runtime_checkable
+
+__all__ = ["Embedder", "StubEmbedder"]
+
+
+@runtime_checkable
+class Embedder(Protocol):
+    """Turns text into a fixed-dimension embedding vector."""
+
+    @property
+    def dims(self) -> int:
+        """The embedding dimension (every vector this embedder returns has this length)."""
+        ...
+
+    @property
+    def model(self) -> str:
+        """A stable model identifier, recorded as the vector collection's provenance."""
+        ...
+
+    @property
+    def model_version(self) -> str:
+        """A stable model version, recorded alongside :attr:`model`."""
+        ...
+
+    def embed(self, text: str) -> list[float]:
+        """Return the unit-norm embedding of ``text`` (length :attr:`dims`)."""
+        ...
+
+
+class StubEmbedder:
+    """A deterministic, offline embedder: SHA-256 of the text expanded to a unit vector.
+
+    Deterministic (same text -> same vector) and dependency-free, so tests are
+    hermetic and an ADR's own text is its own nearest neighbour. It is **not**
+    semantically meaningful -- it proves the vector lane, not retrieval quality.
+    """
+
+    def __init__(self, dims: int = 16) -> None:
+        """Create a stub embedder producing unit vectors of ``dims`` float32s."""
+        if dims < 1:
+            raise ValueError("dims must be at least 1")
+        self._dims = dims
+
+    @property
+    def dims(self) -> int:
+        """The embedding dimension."""
+        return self._dims
+
+    @property
+    def model(self) -> str:
+        """Model identifier recorded as the collection's provenance."""
+        return "stub-sha256"
+
+    @property
+    def model_version(self) -> str:
+        """Model version recorded alongside :attr:`model`."""
+        return "1"
+
+    def embed(self, text: str) -> list[float]:
+        """Return the deterministic unit-norm embedding of ``text``.
+
+        Expands SHA-256 of the UTF-8 text with a counter until there are enough
+        bytes for ``dims`` float32 components, maps each to ``[-1, 1)``, then
+        normalizes to unit length (a zero vector falls back to the first axis, so
+        the result is always a valid unit vector for cosine distance).
+        """
+        raw = bytearray()
+        counter = 0
+        needed = self._dims * 4
+        data = text.encode("utf-8")
+        while len(raw) < needed:
+            raw += hashlib.sha256(data + counter.to_bytes(4, "little")).digest()
+            counter += 1
+        comps = [
+            (struct.unpack_from("<I", raw, i * 4)[0] / 2147483647.5) - 1.0
+            for i in range(self._dims)
+        ]
+        norm = math.sqrt(sum(c * c for c in comps))
+        if norm == 0.0:
+            comps[0] = 1.0
+            norm = 1.0
+        return [c / norm for c in comps]

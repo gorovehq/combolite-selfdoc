@@ -68,11 +68,16 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
 - **S4 — vector + time-series + enclave.** Semantic ADR search; decision-cadence series;
   embargoed-ADR enclave. Closes the remaining ingest/retrieval points. Facade-support survey
   + order in ADR-0008.
-  - **S4a — vector (`adr_vectors`, semantic search).** Fully facade-supported (no gap):
-    `cdb_conn_create_vector` + `cdb_value_write_vector` param + `vec_insert INTO VECTORS "s"
-    ($0, src, entry)` + `VectorSearch(Scan("s"), field: "$vector", near: $0, k:)`. Deterministic
-    `StubEmbedder` for hermetic tests; real model is an optional keyed path. Provenance:
-    `src = (body store, doc_entry)`. **Next.**
+  - **S4a — vector (`adr_vectors`, semantic search). DONE.** `facade.create_vector` +
+    `Vector` param (binary-wrapped for `vec_insert`, raw for `VectorSearch near:`) + query-param
+    bind (`cdb_query_bind`). `embed.StubEmbedder` (deterministic, offline — hermetic tests; a real
+    model is a pluggable `Embedder`). `ingest.ingest_vectors` embeds each ADR, `vec_insert`s it,
+    and records `(vec_entry, repo, number)` in `adr_vec_map`. `retrieve.semantic_search` runs
+    `VectorSearch(near: $0)` and maps hits back via the map. Needed a core fix:
+    `VectorSearch near:` only accepted a compile-time literal — fixed in combolite-core #200 /
+    ADR-0046 (bound-param near). **Open gap:** `vec_insert` CMBQL can't carry provenance
+    (`src_store`/`src_entry`); the consumer-side `adr_vec_map` stands in until a core 4-arg form
+    lands (file against core).
   - **S4b — time-series (`adr_cadence`).** No `cdb_conn_create_timeseries` facade fn; confirm the
     CMBQL create/append/downsample surface, else file a core gap first. Aggregates COUNT/SUM
     (no RATE).

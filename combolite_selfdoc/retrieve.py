@@ -18,8 +18,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .cmbql import lit_int, quote_str
-from .facade import Conn, Row
-from .ingest import BODY_STORE, REFERENCES_TYPE, SPINE_STORE, SUPERSEDES_TYPE
+from .embed import Embedder, StubEmbedder
+from .facade import Conn, Row, Vector
+from .ingest import (
+    BODY_STORE,
+    MAP_STORE,
+    REFERENCES_TYPE,
+    SPINE_STORE,
+    SUPERSEDES_TYPE,
+    VEC_STORE,
+)
 
 
 @dataclass(frozen=True)
@@ -191,3 +199,64 @@ def get_superseded_by(conn: Conn, repo: str, number: int) -> list[AdrMeta]:
 def get_references(conn: Conn, repo: str, number: int) -> list[AdrMeta]:
     """The ADRs that ``(repo, number)`` references (outgoing ``references`` edges)."""
     return get_links(conn, repo, number, REFERENCES_TYPE, "fwd")
+
+
+@dataclass(frozen=True)
+class SearchHit:
+    """One semantic-search result: an ADR and its distance to the query."""
+
+    adr: AdrMeta
+    score: float  # engine distance (cosine: lower is nearer)
+
+
+def _vec_entry_map(conn: Conn) -> dict[int, tuple[str, int]]:
+    """Map each vector entry id to its ADR ``(repo, number)`` (the ingest-time link)."""
+    rows = conn.query_rows(f"SELECT vec_entry, repo, number FROM Scan({quote_str(MAP_STORE)})")
+    out: dict[int, tuple[str, int]] = {}
+    for row in rows:
+        vec_entry, repo, number = row[0], row[1], row[2]
+        if isinstance(vec_entry, int) and isinstance(repo, str) and isinstance(number, int):
+            out[vec_entry] = (repo, number)
+    return out
+
+
+def semantic_search(
+    conn: Conn, query: str, k: int = 5, embedder: Embedder | None = None
+) -> list[SearchHit]:
+    """Return the ``k`` ADRs whose embedding is nearest to ``query`` (ADR-0008 S4a).
+
+    Embeds ``query`` with ``embedder`` (default :class:`StubEmbedder`, which MUST
+    match the one used at ingest -- same model/dimension -- or the collection
+    rejects the query vector), runs the engine ``VectorSearch`` operator through the
+    facade (the query embedding is a bound parameter, combolite-core ADR-0046 /
+    #199), then resolves each hit's vector entry id back to its ADR via the ingest
+    map (:func:`ingest.ingest_vectors`). Nearest first; a hit whose ADR is absent is
+    skipped. ``k`` must be a positive integer.
+    """
+    if k < 1:
+        raise ValueError("k must be at least 1")
+    emb = embedder or StubEmbedder()
+    qvec = emb.embed(query)
+    rows = conn.query_rows(
+        'SELECT Field("$entry_id"), Field("$score") '
+        f"FROM VectorSearch(Scan({quote_str(VEC_STORE)}), "
+        f'field: "$vector", near: $0, k: {lit_int(k)})',
+        [Vector(qvec)],
+    )
+    vec_to_key = _vec_entry_map(conn)
+    key_to_entry, entry_to_meta = _entry_meta_index(conn)
+    hits: list[SearchHit] = []
+    for row in rows:
+        vec_entry, score = row[0], row[1]
+        if not isinstance(vec_entry, int):
+            continue
+        key = vec_to_key.get(vec_entry)
+        if key is None:
+            continue
+        spine_entry = key_to_entry.get(key)
+        meta = entry_to_meta.get(spine_entry) if spine_entry is not None else None
+        if meta is None:
+            continue
+        dist = float(score) if isinstance(score, (int, float)) else 0.0
+        hits.append(SearchHit(adr=meta, score=dist))
+    return hits
