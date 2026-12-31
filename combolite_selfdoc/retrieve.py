@@ -22,6 +22,8 @@ from .embed import Embedder, StubEmbedder
 from .facade import Conn, Row, Vector
 from .ingest import (
     BODY_STORE,
+    EMBARGO_META,
+    EMBARGO_STORE,
     MAP_STORE,
     REFERENCES_TYPE,
     SPINE_STORE,
@@ -298,3 +300,46 @@ def cadence_count(
         return 0
     val = rows[0][0]
     return int(val) if isinstance(val, int) else 0
+
+
+def embargo_enclave_id(conn: Conn) -> int | None:
+    """The embargo enclave's id, from the plaintext meta table (ADR-0008 S4c).
+
+    Returns None if the embargo lane was never provisioned
+    (:func:`ingest.ensure_embargo_schema`). The id is not secret; the bodies are.
+    """
+    rows = conn.query_rows(f"SELECT enclave_id FROM Scan({quote_str(EMBARGO_META)})")
+    ids = [r[0] for r in rows if isinstance(r[0], int)]
+    return ids[0] if ids else None
+
+
+def open_embargo(conn: Conn) -> None:
+    """Open the embargo enclave so its bodies decrypt (ADR-0008 S4c).
+
+    Requires the connection to carry the master key (opened with
+    ``master_key_uri``) and the enclave key in ``EMBARGO_KEY_ENV``. Raises if the
+    lane was never provisioned; a wrong key fails closed (CDB_E_SECURITY).
+    """
+    eid = embargo_enclave_id(conn)
+    if eid is None:
+        raise RuntimeError("embargo enclave not provisioned; call ensure_embargo_schema first")
+    conn.open_enclave(eid)
+
+
+def get_embargoed(conn: Conn) -> list[tuple[str, int, str]]:
+    """Every embargoed ADR body as ``(repo, number, markdown)`` (ADR-0008 S4c).
+
+    The embargo enclave MUST be open (call :func:`open_embargo` first); a read
+    without it fails closed -- ``CdbStatusError`` with status ``CDB_E_SECURITY``,
+    the encrypted-at-rest guarantee. The bodies are the documents authored by
+    :func:`ingest.ingest_embargoed`.
+    """
+    rows = conn.query_rows(
+        f'SELECT Field("repo"), Field("number"), Field("markdown") '
+        f"FROM Scan({quote_str(EMBARGO_STORE)})"
+    )
+    out: list[tuple[str, int, str]] = []
+    for r in rows:
+        if isinstance(r[0], str) and isinstance(r[1], int) and isinstance(r[2], str):
+            out.append((r[0], r[1], r[2]))
+    return out

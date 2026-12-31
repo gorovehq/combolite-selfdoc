@@ -68,7 +68,7 @@ engine-complete yet facade-unreachable.
   that surface. Each slice updates `docs/dev/plan.md` and the exercise-all-models
   invariant (ADR-0001) as it lands.
 
-## Update (2026-12-31): S4a + S4b shipped; only S4c (enclave) remains, core-blocked (#203)
+## Update (2026-12-31): S4 COMPLETE — all six models (S4a vector + S4b time-series + S4c enclave) shipped
 
 - **S4a (vector) shipped** — combolite-core #200 / ADR-0046 made `VectorSearch near:`
   accept a bound parameter (facade semantic search), and selfdoc #18 added the
@@ -86,12 +86,19 @@ engine-complete yet facade-unreachable.
   date), `retrieve.cadence_points` (raw `$timestamp`) and `retrieve.cadence_count` (in-engine
   count-in-range cadence); `tests/test_cadence.py` green. Deferred, not needed for cadence:
   `DOWNSAMPLE` agg-selection and TS field-value projection (count-in-range covers cadence).
-- **S4c (enclave) remains BLOCKED — combolite-core#203, and larger still.** Three facade gaps:
-  no key provisioning on `cdb_conn_config` (foundational, security-sensitive — the
-  master key can't be supplied through `cdb_conn_open`), no `CREATE STORE … IN ENCLAVE`
-  CMBQL, and no enclave-id capture.
-- **Decision: S4 continues, enclave last.** **5 of 6 models** (document, relational, graph,
-  vector, time-series) are now dogfooded end to end. Only S4c (enclave) remains, blocked on a
-  real core facade slice (#203). The facade-reachability pattern held across every model landed
-  (#194, #196, #199, #205/#207): the engine is complete; the public facade is where consumer
-  access is won or lost — and #203 is the final facade gap.
+- **S4c (enclave) was BLOCKED — combolite-core#203; now SHIPPED (2026-12-31).** The three gaps
+  (no key provisioning on `cdb_conn_config`, no store-in-enclave path, no enclave-id capture) were
+  fixed in core **#208 / ADR-0049** — `master_key_uri` on the config + three typed facade
+  primitives (`cdb_conn_create_enclave` returning the id, `_open_enclave`, `_create_enclave_store`,
+  document only), **security-audited** (independent appsec: APPROVE, no High/Critical; F2 fixed with
+  an `env://`-only key-scheme allow-list; F1 engine wipe-on-open-failure → core #209). Consumer lane
+  landed here: `facade.Conn(master_key_uri=…)` + `create_enclave`/`open_enclave`/
+  `create_enclave_store`; `ingest.ensure_embargo_schema` + `ingest.ingest_embargoed` (encrypted
+  `{repo, number, markdown}` bodies, enclave id persisted in a plaintext meta table for reopen);
+  `retrieve.open_embargo` + `retrieve.get_embargoed`. `tests/test_enclave_lane.py` proves the
+  encryption-at-rest property (read without the enclave open → `CDB_E_SECURITY`) + the no-key /
+  non-env-scheme rejections.
+- **Decision: S4 COMPLETE.** **All 6 of 6 models** (document, relational, graph, vector,
+  time-series, enclave) are dogfooded end to end — the milestone. The facade-reachability pattern
+  held across every model landed (#194, #196, #199, #205/#207, #208): the engine was complete; the
+  public facade was where consumer access was won or lost — and every gap is now closed.
