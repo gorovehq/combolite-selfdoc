@@ -7,6 +7,15 @@ guarded by a deterministic round-trip parity gate. This CLI makes both runnable:
   from the committed ADRs, regenerate, and compare content + path. Exit 1 on any
   mismatch (the merge guard; ``topic-deterministic-gates``), 0 when clean.
 - ``generate`` — regenerate the ADR files from the database into a target directory.
+- ``export`` — serialize the authored store to the canonical NDJSON snapshot.
+
+The **agent-facing read surface** (#7, the ``manage_adr`` replacement; ADR-0013 made the
+in-repo authored store authoritative) emits JSON to stdout, read-only, fail-closed, over
+the persisted authored store (facade-only, no 8000-char body cap):
+
+- ``get`` — one ADR's metadata + full body + supersedes/references edges.
+- ``list`` — every ADR's metadata (no body), ordered.
+- ``outline`` — one ADR's heading outline (level + text + line).
 
 Run as ``python -m combolite_selfdoc <command>``. The engine library is resolved by
 :class:`facade.Conn` (``$COMBOLITE_LIB`` or the umbrella build).
@@ -15,11 +24,16 @@ Run as ``python -m combolite_selfdoc <command>``. The engine library is resolved
 from __future__ import annotations
 
 import argparse
+import json
+import re
+import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import export as export_mod
-from . import generator, ingest
+from . import generator, ingest, retrieve
 from .facade import BindingError, Conn
 from .ingest import BODY_MAX_BYTES
 from .parser import AdrParseError
@@ -27,6 +41,7 @@ from .parser import AdrParseError
 _DEFAULT_ADR_DIR = "docs/adr"
 _DEFAULT_REPO = "selfdoc"
 _DEFAULT_EXPORT = "docs/adr/_authored.ndjson"
+_HEADING = re.compile(r"^(#{1,6})\s+(.*\S)\s*$", re.MULTILINE)
 
 
 def _build_store(conn: Conn, adr_dir: str | Path, repo: str) -> None:
@@ -126,6 +141,117 @@ def cmd_export(adr_dir: str | Path, out: str | Path, repo: str) -> int:
     return 0
 
 
+@contextmanager
+def _read_store(adr_dir: str | Path, repo: str, export: str | Path | None) -> Iterator[Conn]:
+    """Open a read-only store for the agent verbs; fail closed on an unusable corpus.
+
+    Prefers the persisted authored export (ADR-0013 authoritative); falls back to the
+    committed ``.md`` when the export is absent. Built in a temp directory per call.
+
+    :param adr_dir: the committed ADR directory (the fallback source).
+    :param repo: the repository label.
+    :param export: an explicit NDJSON export path, or None to use the default/fallback.
+    :yields: an open :class:`Conn`; closed on exit.
+    """
+    source = export if export is not None else _DEFAULT_EXPORT
+    use_export = Path(source).is_file()
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = Conn(str(Path(tmp) / "selfdoc"), create=True, max_record_bytes=BODY_MAX_BYTES)
+        try:
+            if use_export:
+                _build_from_export(conn, source)
+            else:
+                _build_store(conn, adr_dir, repo)
+            yield conn
+        finally:
+            conn.close()
+
+
+def _meta_dict(meta: retrieve.AdrMeta) -> dict[str, object]:
+    """Render an :class:`AdrMeta` as a plain JSON-serializable dict."""
+    return {
+        "repo": meta.repo,
+        "number": meta.number,
+        "title": meta.title,
+        "status": meta.status,
+        "date": meta.date,
+        "slug": meta.slug,
+    }
+
+
+def cmd_get(adr_dir: str | Path, repo: str, number: int, export: str | Path | None) -> int:
+    """Print one ADR (metadata + body + edges) as JSON; return 1 if not found.
+
+    :param adr_dir: the committed ADR directory (fallback source).
+    :param repo: the repository label.
+    :param number: the ADR number to fetch.
+    :param export: an explicit NDJSON export path, or None.
+    :returns: a process exit code (0 found, 1 not found).
+    """
+    try:
+        with _read_store(adr_dir, repo, export) as conn:
+            meta = retrieve.get_meta(conn, repo, number)
+            if meta is None:
+                print(f"ADR not found: {repo} #{number}", file=sys.stderr)
+                return 1
+            record = _meta_dict(meta)
+            record["body"] = retrieve.get_body(conn, repo, number) or ""
+            record["supersedes"] = [m.number for m in retrieve.get_supersedes(conn, repo, number)]
+            record["superseded_by"] = [
+                m.number for m in retrieve.get_superseded_by(conn, repo, number)
+            ]
+            record["references"] = [m.number for m in retrieve.get_references(conn, repo, number)]
+    except (AdrParseError, BindingError, OSError, ValueError) as exc:
+        print(f"get failed: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(record, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_list(adr_dir: str | Path, repo: str, export: str | Path | None) -> int:
+    """Print every ADR's metadata (no body) as a JSON array; return 0.
+
+    :param adr_dir: the committed ADR directory (fallback source).
+    :param repo: the repository label.
+    :param export: an explicit NDJSON export path, or None.
+    :returns: a process exit code (0).
+    """
+    try:
+        with _read_store(adr_dir, repo, export) as conn:
+            metas = [_meta_dict(m) for m in retrieve.list_adrs(conn, repo)]
+    except (AdrParseError, BindingError, OSError, ValueError) as exc:
+        print(f"list failed: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(metas, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_outline(adr_dir: str | Path, repo: str, number: int, export: str | Path | None) -> int:
+    """Print one ADR's heading outline as JSON; return 1 if not found.
+
+    :param adr_dir: the committed ADR directory (fallback source).
+    :param repo: the repository label.
+    :param number: the ADR number to outline.
+    :param export: an explicit NDJSON export path, or None.
+    :returns: a process exit code (0 found, 1 not found).
+    """
+    try:
+        with _read_store(adr_dir, repo, export) as conn:
+            body = retrieve.get_body(conn, repo, number)
+            if body is None:
+                print(f"ADR not found: {repo} #{number}", file=sys.stderr)
+                return 1
+    except (AdrParseError, BindingError, OSError, ValueError) as exc:
+        print(f"outline failed: {exc}", file=sys.stderr)
+        return 1
+    outline = [
+        {"level": len(m.group(1)), "text": m.group(2), "line": body.count("\n", 0, m.start()) + 1}
+        for m in _HEADING.finditer(body)
+    ]
+    print(json.dumps(outline, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Parse arguments and dispatch a subcommand; return its exit code.
 
@@ -147,10 +273,24 @@ def main(argv: list[str] | None = None) -> int:
     )
     exp = sub.add_parser("export", help="serialize the authored store to an NDJSON export")
     exp.add_argument("--out", default=_DEFAULT_EXPORT, help="export file path")
+    get = sub.add_parser("get", help="print one ADR (metadata + body + edges) as JSON")
+    get.add_argument("--number", type=int, required=True, help="ADR number")
+    get.add_argument("--from-export", default=None, help="NDJSON authored export to read from")
+    lst = sub.add_parser("list", help="print every ADR's metadata as JSON (no body)")
+    lst.add_argument("--from-export", default=None, help="NDJSON authored export to read from")
+    out = sub.add_parser("outline", help="print one ADR's heading outline as JSON")
+    out.add_argument("--number", type=int, required=True, help="ADR number")
+    out.add_argument("--from-export", default=None, help="NDJSON authored export to read from")
 
     args = parser.parse_args(argv)
     if args.command == "check":
         return cmd_check(args.adr_dir, args.repo, args.from_export)
     if args.command == "export":
         return cmd_export(args.adr_dir, args.out, args.repo)
+    if args.command == "get":
+        return cmd_get(args.adr_dir, args.repo, args.number, args.from_export)
+    if args.command == "list":
+        return cmd_list(args.adr_dir, args.repo, args.from_export)
+    if args.command == "outline":
+        return cmd_outline(args.adr_dir, args.repo, args.number, args.from_export)
     return cmd_generate(args.adr_dir, args.out, args.repo, args.from_export)
