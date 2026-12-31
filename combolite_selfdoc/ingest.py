@@ -318,3 +318,54 @@ def ingest_cadence(conn: Conn, records: list[AdrRecord], series: int | None = No
         )
         written += 1
     return written
+
+
+# --- S4c enclave (embargoed ADRs) ------------------------------------------
+# The sixth model: ADRs held in an encryption-at-rest enclave (core ADR-0049).
+# A body authored here is encrypted on disk and readable only while the enclave
+# is open; a consumer provisions the master key at connection open and the
+# enclave key via an env:// reference.
+EMBARGO_KEY_ENV = "CDB_SELFDOC_ENCLAVE_KEY"
+EMBARGO_KEY_REF = f"env://{EMBARGO_KEY_ENV}"
+EMBARGO_STORE = "embargoed"
+# The enclave id is assigned by the engine; persist it in a plaintext meta table
+# so a later connection can open the enclave (consumer-side id capture, as the
+# vector lane maps entry->ADR). The id is not secret; the bodies are.
+EMBARGO_META = "embargo_meta"
+_EMBARGO_META_COLUMNS = [Column("enclave_id", TYPE_INT, not_null=True)]
+
+
+def ensure_embargo_schema(conn: Conn) -> tuple[int, int]:
+    """Create + open the embargo enclave and its document store (ADR-0008 S4c).
+
+    Returns ``(enclave_id, store_id)``. The connection MUST have been opened with
+    ``master_key_uri`` set, and ``EMBARGO_KEY_ENV`` must hold the enclave key
+    (hex), or the engine fails closed (CDB_E_SECURITY). The enclave id is written
+    to a plaintext meta table so :func:`retrieve.open_embargo` can reopen it.
+    """
+    enc = conn.create_enclave(EMBARGO_KEY_REF)
+    store = conn.create_enclave_store(EMBARGO_STORE, enc)
+    conn.create_table(EMBARGO_META, _EMBARGO_META_COLUMNS, primary_key=[0])
+    conn.exec(
+        f"INSERT INTO TABLE {quote_str(EMBARGO_META)} (enclave_id) VALUES ({lit_int(enc)});"
+    )
+    return enc, store
+
+
+def ingest_embargoed(conn: Conn, records: list[AdrRecord]) -> int:
+    """Author each ADR body into the embargo enclave store (ADR-0008 S4c).
+
+    The enclave must be open (``ensure_embargo_schema`` opens it on create). Each
+    body is a document ``{ repo, number, markdown }``, encrypted at rest; read it
+    back with :func:`retrieve.get_embargoed` once the enclave is open. Returns the
+    number of bodies written.
+    """
+    written = 0
+    for rec in records:
+        conn.exec(
+            f"INSERT INTO POOL {quote_str(EMBARGO_STORE)} "
+            "{ repo: $0, number: $1, markdown: $2 };",
+            params=[rec.repo, rec.number, rec.markdown],
+        )
+        written += 1
+    return written

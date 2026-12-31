@@ -53,6 +53,7 @@ CDB_E_INVALID_ARG = -1
 CDB_E_UNSUPPORTED = -9
 CDB_E_NOT_FOUND = -11
 CDB_E_EXISTS = -14
+CDB_E_SECURITY = -20  # security / authentication / permission denied (spec 12; enclaves)
 
 # ---- value types (include/combolite/cdb_value.h, 0-based sequential) ----
 TYPE_NULL = 0
@@ -148,6 +149,10 @@ class ConnConfig(Structure):
         ("durability", c_int),
         ("max_open_stores", c_uint),
         ("max_record_bytes", c_size_t),
+        # Appended last (core ADR-0049 #203): enclave master-key provisioning. A
+        # URI ("env://VAR") resolves the master key at open; the facade accepts
+        # only the env:// scheme. NULL (unset) disables enclave authoring.
+        ("master_key_uri", c_char_p),
     ]
 
 
@@ -296,6 +301,33 @@ def _find_library(explicit: str | None = None) -> str:
     )
 
 
+def _register_enclave(lib: ctypes.CDLL) -> None:
+    """Declare the enclave authoring signatures (core ADR-0049 #203).
+
+    Split out of :class:`_Lib` so the loader's registration method stays within
+    its statement budget; purely declarative, no behaviour.
+    """
+    lib.cdb_conn_create_enclave.argtypes = [
+        c_void_p,
+        c_char_p,
+        c_size_t,
+        c_uint64,
+        c_uint32,
+        POINTER(c_uint64),
+    ]
+    lib.cdb_conn_create_enclave.restype = c_int
+    lib.cdb_conn_open_enclave.argtypes = [c_void_p, c_uint64]
+    lib.cdb_conn_open_enclave.restype = c_int
+    lib.cdb_conn_create_enclave_store.argtypes = [
+        c_void_p,
+        c_char_p,
+        c_size_t,
+        c_uint64,
+        POINTER(c_uint64),
+    ]
+    lib.cdb_conn_create_enclave_store.restype = c_int
+
+
 class _Lib:
     """Loads the shared library once and declares the facade signatures."""
 
@@ -367,6 +399,9 @@ class _Lib:
             POINTER(c_uint64),
         ]
         lib.cdb_conn_create_ts_series.restype = c_int
+
+        # ADR-0049 (core #203): enclave authoring through the facade.
+        _register_enclave(lib)
 
         # ADR-0044 (core #194): link-type authoring through the facade.
         lib.cdb_conn_create_link_type.argtypes = [
@@ -693,6 +728,7 @@ class Conn:
         create: bool = True,
         lib_path: str | None = None,
         max_record_bytes: int = 0,
+        master_key_uri: str = "",
     ) -> None:
         """Open (or create) a database at ``base``.
 
@@ -701,6 +737,11 @@ class Conn:
         caps a document body at one page. A store that holds large bodies (an
         ADR's markdown) opens with it set -- see :data:`ingest.BODY_MAX_BYTES`.
         The engine bounds it at ``CDB_FACADE_MAX_RECORD`` (1 MiB) fail-closed.
+
+        ``master_key_uri`` provisions the enclave master key (core ADR-0049 S4c):
+        an ``env://VAR`` URI (the only scheme the facade accepts) whose variable
+        holds the hex key. Set it to author or open an enclave; leave empty to
+        disable enclave support. The URI references a secret -- never inline a key.
         """
         self._lib = _lib(lib_path)
         # Oversized opaque buffers for cdb_hostenv and cdb_env; cdb_hostenv_init
@@ -711,6 +752,10 @@ class Conn:
         cfg = ConnConfig()
         cfg.create = 1 if create else 0
         cfg.max_record_bytes = max_record_bytes
+        # Keep the encoded URI alive for the duration of the open call (cfg holds
+        # the pointer; the facade copies it into owned memory during open).
+        self._mk_uri = master_key_uri.encode("utf-8") if master_key_uri else None
+        cfg.master_key_uri = self._mk_uri
         handle = c_void_p(0)
         st = self._lib._lib.cdb_conn_open(
             byref(handle), byref(self._env), base.encode("utf-8"), byref(cfg)
@@ -882,6 +927,57 @@ class Conn:
         if st != CDB_OK:
             raise CdbStatusError(st, "cdb_conn_create_ts_series")
         return series.value
+
+    def create_enclave(
+        self,
+        key_ref: str,
+        rotate_interval: int = 0,
+        rotate_overdue: int = 0,
+    ) -> int:
+        """Create + open an enclave, returning its id (core ADR-0049 S4c).
+
+        ``key_ref`` resolves the enclave's own key; the facade accepts only the
+        ``env://VAR`` scheme (anything else, e.g. ``file://``, is rejected
+        fail-closed). Requires the connection to have been opened with
+        ``master_key_uri`` set, else the engine fails closed (CDB_E_SECURITY).
+        Place a document store in the enclave with :meth:`create_enclave_store`.
+        """
+        kb = key_ref.encode("utf-8")
+        out = c_uint64(0)
+        st = self._lib._lib.cdb_conn_create_enclave(
+            self._h, kb, len(kb), rotate_interval, rotate_overdue, byref(out)
+        )
+        if st != CDB_OK:
+            raise CdbStatusError(st, "cdb_conn_create_enclave")
+        return out.value
+
+    def open_enclave(self, enclave_id: int) -> None:
+        """Open an existing enclave (by id) so its stores decrypt (ADR-0049).
+
+        The recorded key reference is resolved and authenticated against a root
+        page; a wrong key fails closed (CDB_E_SECURITY). Requires ``master_key_uri``
+        on the connection.
+        """
+        st = self._lib._lib.cdb_conn_open_enclave(self._h, enclave_id)
+        if st != CDB_OK:
+            raise CdbStatusError(st, "cdb_conn_open_enclave")
+
+    def create_enclave_store(self, name: str, enclave_id: int) -> int:
+        """Create a DOCUMENT store inside an open enclave, returning its id.
+
+        The enclave must already be open in this session (its key encrypts the
+        store's pages). Author bodies with ``exec("INSERT INTO ...")`` and read
+        them with ``query_*`` once the enclave is open; a read without the enclave
+        open fails closed (CDB_E_SECURITY). Document model only (ADR-0049).
+        """
+        nb = name.encode("utf-8")
+        out = c_uint64(0)
+        st = self._lib._lib.cdb_conn_create_enclave_store(
+            self._h, nb, len(nb), enclave_id, byref(out)
+        )
+        if st != CDB_OK:
+            raise CdbStatusError(st, "cdb_conn_create_enclave_store")
+        return out.value
 
     def create_link_type(
         self,

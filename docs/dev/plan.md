@@ -90,22 +90,24 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     in-engine (`TimeSeries | aggregate(count(*))`). `tests/test_cadence.py` (4 tests) green.
     Deferred (not needed for cadence): CMBQL `DOWNSAMPLE` agg-selection and TS field-value
     projection (count-in-range covers cadence; cf. core #197).
-  - **S4c — enclave (`embargoed`). BLOCKED on combolite-core#203 (surveyed 2026-12-31).**
-    Three facade gaps: (1) no key provisioning — `cdb_conn_config` has no `master_key_uri`/
-    `key_provider`, so `cdb_conn_open` can't supply the master key enclave keys resolve against
-    (foundational, security-sensitive); (2) no `CREATE STORE … IN ENCLAVE` CMBQL (core's
-    `cdb_db_create_store_in_enclave` is C-API, document-only); (3) no enclave-id capture
-    (`create_enclave` assigns from a counter; `cdb_conn_exec` returns status only). The enclave
-    verbs (`CREATE ENCLAVE KEY`, `open_enclave`, `ROTATE ENCLAVE`) exist but can't function
-    without provisioning + placement + id recovery.
+  - **S4c — enclave (`embargoed`, encryption-at-rest). DONE (2026-12-31).** Core #203 was fixed in
+    PR #208 / ADR-0049 (security-audited: APPROVE, F2 env://-only hardening, F1 → core #209): key
+    provisioning via `master_key_uri` on `cdb_conn_config`, and three typed facade primitives
+    (`cdb_conn_create_enclave` returning the id, `_open_enclave`, `_create_enclave_store`, document
+    only). Consumer side: `facade.Conn(master_key_uri=…)` + `create_enclave`/`open_enclave`/
+    `create_enclave_store`; `ingest.ensure_embargo_schema` (create + open the enclave, a document
+    store inside it, and a plaintext meta table holding the enclave id for reopen) +
+    `ingest.ingest_embargoed` (author `{repo, number, markdown}` bodies, encrypted at rest);
+    `retrieve.open_embargo` + `retrieve.get_embargoed` (read back once the enclave is open). The
+    enclave key is an `env://` reference; the facade accepts only that scheme. `tests/
+    test_enclave_lane.py` (4) green, incl. the fail-closed property (read without the enclave open →
+    `CDB_E_SECURITY`) and the no-key / non-env-scheme rejections.
 
-> **S4 status (updated 2026-12-31).** S4a (vector) and S4b (time-series) shipped; the #202 core
-> blockers were fixed (core #205/ADR-0047 + #207/ADR-0048). **5 of 6 models are dogfooded end to
-> end** (document, relational, graph, vector, time-series). **S4c (enclave) remains BLOCKED on
-> combolite-core#203** — a real core slice (key provisioning + `CREATE STORE … IN ENCLAVE` CMBQL +
-> enclave-id capture), not consumer work. The facade-reachability pattern held across every model
-> landed so far (#194 link-type, #196 traverse, #199 vector near:, #205/#207 time-series); #203
-> (enclave) is the last gap.
+> **S4 COMPLETE (2026-12-31). All 6 of 6 models are dogfooded end to end** — document, relational,
+> graph, vector, time-series, enclave. Each got a core facade path, the last three built this
+> campaign (#205/#207 time-series, #208 enclave). The facade-reachability pattern held across every
+> model (#194 link-type, #196 traverse, #199 vector near:, #205/#207 time-series, #208 enclave): the
+> engine was complete; the public facade was where consumer access was won.
 - **S5 — lanes #3/#1/#4.** Extend serve's ABI per model (the JEV-stack Python lane);
   interim studio `binding.py` harness; direct C functional-test harness.
 - **S6 — source-of-truth flip.** DB becomes authored source; `.md` generation-only;
