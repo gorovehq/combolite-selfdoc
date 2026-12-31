@@ -158,6 +158,14 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     101. Lanes #1 (studio `binding.py`) / #4 (C harness) dropped — ADR-0003 facade-only
     deprecated them (white-box `src/`). Next S6: a `generate` entry point / parity-gate CI
     wiring, then mirror retirement once parity holds.
+  - **S6b — generate / parity-gate CLI (DONE, 2026-12-31).** `python -m combolite_selfdoc`
+    (console script `combolite-selfdoc`): `check` (parity gate as a fail-closed command —
+    exit 1 on mismatch or an unprocessable corpus, 0 clean) and `generate --out` (regen
+    files from the DB via `write_files`). A fidelity gate (rebuilds from committed each
+    run); true hand-edit-drift detection needs a persisted authored store (next slice) and
+    the docstring says so. ADR-0011; `tests/test_cli.py` (4, malformed-ADR chaos lever);
+    README usage; full suite 105. Next S6: persist the authored store so `check` guards
+    true drift, then mirror retirement once parity holds.
 
 ## Seed data
 

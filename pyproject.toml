@@ -11,6 +11,9 @@ readme = "README.md"
 license = { text = "Apache-2.0" }
 dependencies = []
 
+[project.scripts]
+combolite-selfdoc = "combolite_selfdoc.cli:main"
+
 [project.optional-dependencies]
 # Pinned exact: the lint/format/type/test gates must be deterministic. A loose
 # ruff pin let formatting drift between versions (two files reformatted under a
