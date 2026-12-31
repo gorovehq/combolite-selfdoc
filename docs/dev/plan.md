@@ -166,6 +166,14 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     the docstring says so. ADR-0011; `tests/test_cli.py` (4, malformed-ADR chaos lever);
     README usage; full suite 105. Next S6: persist the authored store so `check` guards
     true drift, then mirror retirement once parity holds.
+  - **S6c — persisted authored store (DONE, 2026-12-31).** `export.py` serializes the
+    store to canonical NDJSON (`docs/adr/_authored.ndjson`; authored inputs only — repo/
+    number/slug/markdown; derived fields re-parsed on load). CLI `export`, `check
+    --from-export` (**true-drift** gate: committed `.md` vs the persisted export, fail-
+    closed), `generate --from-export`. A standing test keeps the committed export and
+    `.md` in parity (adding ADR-0012 required re-exporting — the workflow exercising
+    itself). ADR-0012; `tests/test_export.py` (5, hand-edit chaos lever); full suite 110.
+    Final S6: retire the external mirrors (codebase-memory `manage_adr`, file memory).
 
 ## Seed data
 

@@ -30,5 +30,18 @@ python -m combolite_selfdoc check
 python -m combolite_selfdoc generate --out /tmp/adr-out
 ```
 
+The **persisted authored store** is `docs/adr/_authored.ndjson` (a committed, canonical
+text export — the `.cdb` itself is a gitignored runtime artifact). Authoring workflow:
+edit/add a `docs/adr/NNNN-*.md`, refresh the export, and commit both; the `--from-export`
+check then guards against drift between the two.
+
+```sh
+# Refresh the persisted authored store after editing an ADR.
+python -m combolite_selfdoc export
+
+# True-drift gate: verify the committed .md matches the persisted export (fail-closed).
+python -m combolite_selfdoc check --from-export docs/adr/_authored.ndjson
+```
+
 > Status: S0 scaffold. The all-facets ingest pipeline depends on combolite-core's public
 > facade query surface (CMBQL / `cdb_exec.h`, facade slice F1).
