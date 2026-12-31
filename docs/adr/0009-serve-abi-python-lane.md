@@ -59,3 +59,25 @@ enclave) and add the remaining lanes (#1 studio `binding.py`, #4 direct C harnes
   binary/empty values, delete, CAS (match/mismatch/absent), a large value (probe
   path), catalog + raw row scan, unknown-store fail-closed, use-after-close, and
   persistence across reopen. ruff (+D) / mypy-strict / pytest green; full suite 64.
+
+## Update — S5.2: relational lane (2026-12-31)
+
+Extended `serve.py` with the relational model over the serve ABI 0.9
+(`cdbs_table_create` / `cdbs_table_insert`):
+
+- `Column` (name + `VAL_*` type + not-null) and `Table` (store id + column →
+  field-id map) dataclasses; `VAL_*` value-type constants; struct mirrors
+  `_Column` / `_Value` / `_FieldValue`.
+- `ServeStore.create_table(name, columns) -> Table` — the field ids are
+  catalog-assigned, so create returns them for inserts.
+- `ServeStore.table_insert(table_store, {field_id: value}) -> entry_id` — field
+  order is irrelevant (the ABI sorts by id); values are typed from their Python
+  type via `_set_value` (None/bool/int/float/str/bytes, with `bool` matched before
+  `int`). String/binary buffers are kept alive across the call.
+- Read-back reuses the 0.5 `scan_rows`.
+
+`tests/test_serve_relational.py` (7): field-id assignment, insert + scan-back
+(including a reversed-field-order row), catalog model check, and fail-closed paths
+(unknown table, wrong-type value, not-null omitted, bad column type). ruff (+D) /
+mypy-strict / pytest green; full suite 71. Next per-model slices: graph, vector,
+time-series, enclave.

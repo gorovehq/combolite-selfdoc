@@ -119,6 +119,11 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     →0023). ADR-0009; `tests/test_serve_lane.py` (12); build dep `libcdbs_abi.so`
     (skips if unbuilt). Next S5.x: per-model serve lanes (graph/vector/ts/relational/
     enclave), then lanes #1 (studio binding) / #4 (direct C harness).
+  - **S5.2 — serve relational lane (DONE, 2026-12-31).** `serve.py` + the serve ABI
+    0.9: `create_table` (typed `Column`s, catalog-assigned field ids via `Table`) +
+    `table_insert` (`{field_id: value}`, Python-typed via `_set_value`, field order
+    irrelevant); read-back via the 0.5 `scan_rows`. ADR-0009 update; `tests/
+    test_serve_relational.py` (7); full suite 71.
 - **S6 — source-of-truth flip.** DB becomes authored source; `.md` generation-only;
   external mirrors (codebase-memory, file memory) retire once parity holds.
 

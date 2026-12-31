@@ -28,7 +28,10 @@ from ctypes import (
     Structure,
     byref,
     c_char,
+    c_char_p,
+    c_double,
     c_int,
+    c_int64,
     c_size_t,
     c_uint32,
     c_uint64,
@@ -56,6 +59,16 @@ MODEL_DOCUMENT = 2
 MODEL_VECTOR = 3
 MODEL_TIME_SERIES = 4
 MODEL_GRAPH = 5
+
+# ---- relational value types (CDBS_VAL_*; cdbs_abi.h) ----
+VAL_NULL = 0
+VAL_INT = 1
+VAL_F64 = 2
+VAL_BOOL = 3
+VAL_STRING = 4
+VAL_BINARY = 5
+
+MAX_TABLE_COLUMNS = 64
 
 # ---- bounds (cdbs_abi.h; mirror for caller-side validation) ----
 MAX_KEY_LEN = 512
@@ -104,6 +117,65 @@ class _Collection(Structure):
         ("store_id", c_uint64),
         ("full_text", c_int),
     )
+
+
+class _Column(Structure):
+    """Mirror of ``cdbs_column`` (cdbs_abi.h)."""
+
+    _fields_ = (
+        ("name", c_char_p),
+        ("name_len", c_size_t),
+        ("type", c_uint32),
+        ("not_null", c_int),
+    )
+
+
+class _Value(Structure):
+    """Mirror of ``cdbs_value`` (cdbs_abi.h)."""
+
+    _fields_ = (
+        ("type", c_uint32),
+        ("i64", c_int64),
+        ("f64", c_double),
+        ("boolean", c_int),
+        ("ptr", c_void_p),
+        ("len", c_size_t),
+    )
+
+
+class _FieldValue(Structure):
+    """Mirror of ``cdbs_field_value`` (cdbs_abi.h)."""
+
+    _fields_ = (
+        ("field_id", c_uint64),
+        ("value", _Value),
+    )
+
+
+@dataclass(frozen=True)
+class Column:
+    """A typed column spec for :meth:`ServeStore.create_table`.
+
+    :param name: the column name.
+    :param type: a ``VAL_*`` type (not ``VAL_NULL``).
+    :param not_null: whether the column rejects a null row value.
+    """
+
+    name: str
+    type: int
+    not_null: bool = False
+
+
+@dataclass(frozen=True)
+class Table:
+    """A created relational table: its store id and column field ids.
+
+    :param store_id: the table store id (for inserts and scans).
+    :param field_ids: column name to catalog-assigned field id.
+    """
+
+    store_id: int
+    field_ids: dict[str, int]
 
 
 @dataclass(frozen=True)
@@ -202,6 +274,25 @@ def _register(lib: ctypes.CDLL) -> None:
     ]
     lib.cdbs_row_scan_next.restype = c_int
 
+    lib.cdbs_table_create.argtypes = [
+        c_void_p,
+        c_char_p,
+        c_size_t,
+        POINTER(_Column),
+        c_uint32,
+        POINTER(c_uint64),
+        POINTER(c_uint64),
+    ]
+    lib.cdbs_table_create.restype = c_int
+    lib.cdbs_table_insert.argtypes = [
+        c_void_p,
+        c_uint64,
+        POINTER(_FieldValue),
+        c_uint32,
+        POINTER(c_uint64),
+    ]
+    lib.cdbs_table_insert.restype = c_int
+
 
 _LIB_CACHE: dict[str, ctypes.CDLL] = {}
 
@@ -245,6 +336,37 @@ def _check(status: int, op: str) -> None:
     """
     if status != CDBS_OK:
         raise ServeError(status, op)
+
+
+def _set_value(v: _Value, py: object, keep: list[object]) -> None:
+    """Fill a ``cdbs_value`` from a Python value, inferring its type.
+
+    ``None`` is a null row value; ``bool`` maps before ``int`` (bool is an int
+    subclass). String/binary bytes are held in ``keep`` so the pointer stays valid
+    for the duration of the call.
+
+    :param v: the value struct to fill.
+    :param py: the Python value (None / bool / int / float / str / bytes).
+    :param keep: a list the caller keeps alive across the C call.
+    :raises ServeError: for an unsupported Python type.
+    """
+    if py is None:
+        v.type = VAL_NULL
+    elif isinstance(py, bool):
+        v.type, v.boolean = VAL_BOOL, 1 if py else 0
+    elif isinstance(py, int):
+        v.type, v.i64 = VAL_INT, py
+    elif isinstance(py, float):
+        v.type, v.f64 = VAL_F64, py
+    elif isinstance(py, (str, bytes)):
+        data = py.encode() if isinstance(py, str) else py
+        v.type = VAL_STRING if isinstance(py, str) else VAL_BINARY
+        buf = ctypes.create_string_buffer(data, max(len(data), 1))  # non-NULL even if empty
+        keep.append(buf)
+        v.ptr = ctypes.cast(buf, c_void_p)
+        v.len = len(data)
+    else:
+        raise ServeError(CDBS_E_INVALID_ARG, f"unsupported value type {type(py).__name__}")
 
 
 class ServeStore:
@@ -423,6 +545,56 @@ class ServeStore:
             _check(self._lib.cdbs_kv_key_at(h, i, kb, need.value, byref(need)), "cdbs_kv_key_at")
             out.append(bytes(kb[: need.value]))
         return out
+
+    # ---- relational lane (ABI 0.9) --------------------------------------------
+
+    def create_table(self, name: str, columns: list[Column]) -> Table:
+        """Create a row-layout table with typed columns.
+
+        :param name: the table name (1..64 bytes).
+        :param columns: 1..64 column specs.
+        :returns: a :class:`Table` with the store id and column field ids.
+        """
+        n = len(columns)
+        arr = (_Column * n)()
+        names = [c.name.encode() for c in columns]  # keep encoded names alive
+        for i, (col, enc) in enumerate(zip(columns, names, strict=True)):
+            arr[i].name = enc
+            arr[i].name_len = len(enc)
+            arr[i].type = col.type
+            arr[i].not_null = 1 if col.not_null else 0
+        out_store = c_uint64(0)
+        fids = (c_uint64 * n)()
+        _check(
+            self._lib.cdbs_table_create(
+                self._handle(), name.encode(), len(name.encode()), arr, n, byref(out_store), fids
+            ),
+            "cdbs_table_create",
+        )
+        return Table(out_store.value, {columns[i].name: fids[i] for i in range(n)})
+
+    def table_insert(self, table_store: int, row: dict[int, object]) -> int:
+        """Insert one row as ``{field_id: value}``; returns the new entry id.
+
+        Field order does not matter (the ABI sorts by field id). Values are typed
+        from their Python type (None/bool/int/float/str/bytes).
+
+        :param table_store: a table store id (from :meth:`create_table`).
+        :param row: column field id to value.
+        :returns: the inserted row's entry id.
+        """
+        n = len(row)
+        arr = (_FieldValue * n)()
+        keep: list[object] = []
+        for i, (fid, py) in enumerate(row.items()):
+            arr[i].field_id = fid
+            _set_value(arr[i].value, py, keep)
+        out_entry = c_uint64(0)
+        _check(
+            self._lib.cdbs_table_insert(self._handle(), table_store, arr, n, byref(out_entry)),
+            "cdbs_table_insert",
+        )
+        return out_entry.value
 
     # ---- read-only inspection (ABI 0.5) ---------------------------------------
 
