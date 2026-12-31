@@ -124,6 +124,11 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     `table_insert` (`{field_id: value}`, Python-typed via `_set_value`, field order
     irrelevant); read-back via the 0.5 `scan_rows`. ADR-0009 update; `tests/
     test_serve_relational.py` (7); full suite 71.
+  - **S5.3 — serve graph lane (DONE, 2026-12-31).** `serve.py` + the serve ABI 0.6:
+    `define_link_type` / `find_link_type` / `ensure_link_type`, `link_add` (dup →
+    False) / `link_remove` (absent → False), `links(entry, direction, type)` +
+    `scan_links()`; `Link` record + `LINK_*` consts. ADR-0009 update; `tests/
+    test_serve_graph.py` (7); full suite 78.
 - **S6 — source-of-truth flip.** DB becomes authored source; `.md` generation-only;
   external mirrors (codebase-memory, file memory) retire once parity holds.
 

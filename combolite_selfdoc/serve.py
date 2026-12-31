@@ -30,9 +30,11 @@ from ctypes import (
     c_char,
     c_char_p,
     c_double,
+    c_float,
     c_int,
     c_int64,
     c_size_t,
+    c_uint8,
     c_uint32,
     c_uint64,
     c_void_p,
@@ -70,11 +72,22 @@ VAL_BINARY = 5
 
 MAX_TABLE_COLUMNS = 64
 
+# ---- graph / link model (ABI 0.6; cdbs_abi.h) ----
+LINK_OUT = 0  # edges where the entry is the source
+LINK_IN = 1  # edges where the entry is the target
+LINK_CARD_1_1 = 1
+LINK_CARD_1_N = 2
+LINK_CARD_N_M = 3  # many-to-many (general graph)
+LINK_ON_DELETE_TOMBSTONE = 0
+LINK_ON_DELETE_CASCADE = 1
+LINK_ON_DELETE_REFUSE = 2
+
 # ---- bounds (cdbs_abi.h; mirror for caller-side validation) ----
 MAX_KEY_LEN = 512
 MAX_VAL_LEN = 64 * 1024
 MAX_ROW_LEN = 64 * 1024
 MAX_COLLECTION_NAME_LEN = 64
+MAX_LINK_TYPE_NAME_LEN = MAX_COLLECTION_NAME_LEN
 
 _STATUS_NAME = {
     CDBS_E_INVALID_ARG: "INVALID_ARG",
@@ -164,6 +177,40 @@ class Column:
     name: str
     type: int
     not_null: bool = False
+
+
+class _Link(Structure):
+    """Mirror of ``cdbs_link`` (cdbs_abi.h)."""
+
+    _fields_ = (
+        ("type", c_uint64),
+        ("src_store", c_uint64),
+        ("src_entry", c_uint64),
+        ("tgt_store", c_uint64),
+        ("tgt_entry", c_uint64),
+        ("weight", c_float),
+        ("flags", c_uint8),
+    )
+
+
+@dataclass(frozen=True)
+class Link:
+    """A directed graph edge read back from the store.
+
+    :param type: the link-type id.
+    :param src_store: source endpoint store id.
+    :param src_entry: source endpoint entry id.
+    :param tgt_store: target endpoint store id.
+    :param tgt_entry: target endpoint entry id.
+    :param weight: edge weight.
+    """
+
+    type: int
+    src_store: int
+    src_entry: int
+    tgt_store: int
+    tgt_entry: int
+    weight: float
 
 
 @dataclass(frozen=True)
@@ -293,6 +340,50 @@ def _register(lib: ctypes.CDLL) -> None:
     ]
     lib.cdbs_table_insert.restype = c_int
 
+    lib.cdbs_link_define_type.argtypes = [
+        c_void_p,
+        c_char_p,
+        c_size_t,
+        c_uint32,
+        c_int,
+        c_uint32,
+        POINTER(c_uint64),
+    ]
+    lib.cdbs_link_define_type.restype = c_int
+    lib.cdbs_link_find_type.argtypes = [
+        c_void_p,
+        c_char_p,
+        c_size_t,
+        POINTER(c_uint64),
+        POINTER(c_int),
+    ]
+    lib.cdbs_link_find_type.restype = c_int
+    lib.cdbs_link_add.argtypes = [
+        c_void_p,
+        c_uint64,
+        c_uint64,
+        c_uint64,
+        c_uint64,
+        c_uint64,
+        c_float,
+    ]
+    lib.cdbs_link_add.restype = c_int
+    lib.cdbs_link_remove.argtypes = [c_void_p, c_uint64, c_uint64, c_uint64, c_uint64, c_uint64]
+    lib.cdbs_link_remove.restype = c_int
+    lib.cdbs_link_list_next.argtypes = [
+        c_void_p,
+        c_uint64,
+        c_uint64,
+        c_int,
+        c_uint64,
+        POINTER(_Link),
+        POINTER(_Link),
+        POINTER(c_int),
+    ]
+    lib.cdbs_link_list_next.restype = c_int
+    lib.cdbs_link_scan_next.argtypes = [c_void_p, POINTER(_Link), POINTER(_Link), POINTER(c_int)]
+    lib.cdbs_link_scan_next.restype = c_int
+
 
 _LIB_CACHE: dict[str, ctypes.CDLL] = {}
 
@@ -336,6 +427,22 @@ def _check(status: int, op: str) -> None:
     """
     if status != CDBS_OK:
         raise ServeError(status, op)
+
+
+def _link_from(link: _Link) -> Link:
+    """Convert a ``_Link`` struct into a public :class:`Link`.
+
+    :param link: the C struct read back from the store.
+    :returns: the immutable public edge record.
+    """
+    return Link(
+        type=link.type,
+        src_store=link.src_store,
+        src_entry=link.src_entry,
+        tgt_store=link.tgt_store,
+        tgt_entry=link.tgt_entry,
+        weight=link.weight,
+    )
 
 
 def _set_value(v: _Value, py: object, keep: list[object]) -> None:
@@ -595,6 +702,170 @@ class ServeStore:
             "cdbs_table_insert",
         )
         return out_entry.value
+
+    # ---- graph / link lane (ABI 0.6) ------------------------------------------
+
+    def define_link_type(
+        self,
+        name: str,
+        *,
+        cardinality: int = LINK_CARD_N_M,
+        enforced: bool = False,
+        on_delete: int = LINK_ON_DELETE_TOMBSTONE,
+    ) -> int:
+        """Define a link type (immediate commit); returns its id.
+
+        :param name: the type name (1..64 bytes).
+        :param cardinality: a ``LINK_CARD_*`` value (N_M for a general graph).
+        :param enforced: reject an add that would break cardinality.
+        :param on_delete: a ``LINK_ON_DELETE_*`` value.
+        :returns: the assigned link-type id.
+        """
+        out = c_uint64(0)
+        _check(
+            self._lib.cdbs_link_define_type(
+                self._handle(),
+                name.encode(),
+                len(name.encode()),
+                cardinality,
+                1 if enforced else 0,
+                on_delete,
+                byref(out),
+            ),
+            "cdbs_link_define_type",
+        )
+        return out.value
+
+    def find_link_type(self, name: str) -> int | None:
+        """Return a link type's id by name, or None if undefined.
+
+        :param name: the type name.
+        :returns: the type id, or None.
+        """
+        out = c_uint64(0)
+        found = c_int(0)
+        _check(
+            self._lib.cdbs_link_find_type(
+                self._handle(), name.encode(), len(name.encode()), byref(out), byref(found)
+            ),
+            "cdbs_link_find_type",
+        )
+        return out.value if found.value else None
+
+    def ensure_link_type(self, name: str, **kw: int | bool) -> int:
+        """Define a link type, or return the existing one's id (idempotent).
+
+        :param name: the type name.
+        :param kw: forwarded to :meth:`define_link_type`.
+        :returns: the type id.
+        """
+        existing = self.find_link_type(name)
+        if existing is not None:
+            return existing
+        return self.define_link_type(name, **kw)  # type: ignore[arg-type]
+
+    def link_add(
+        self,
+        link_type: int,
+        src_store: int,
+        src_entry: int,
+        tgt_store: int,
+        tgt_entry: int,
+        *,
+        weight: float = 0.0,
+    ) -> bool:
+        """Add a directed edge; returns False if the live edge already exists.
+
+        :param link_type: the link-type id.
+        :param src_store: source store id.
+        :param src_entry: source entry id.
+        :param tgt_store: target store id.
+        :param tgt_entry: target entry id.
+        :param weight: edge weight.
+        :returns: True if added, False if already present (CDBS_E_EXISTS).
+        """
+        st = self._lib.cdbs_link_add(
+            self._handle(), link_type, src_store, src_entry, tgt_store, tgt_entry, weight
+        )
+        if st == CDBS_E_EXISTS:
+            return False
+        _check(st, "cdbs_link_add")
+        return True
+
+    def link_remove(
+        self, link_type: int, src_store: int, src_entry: int, tgt_store: int, tgt_entry: int
+    ) -> bool:
+        """Remove a directed edge; returns False if it was not present.
+
+        :param link_type: the link-type id.
+        :param src_store: source store id.
+        :param src_entry: source entry id.
+        :param tgt_store: target store id.
+        :param tgt_entry: target entry id.
+        :returns: True if removed, False if absent (CDBS_E_NOT_FOUND).
+        """
+        st = self._lib.cdbs_link_remove(
+            self._handle(), link_type, src_store, src_entry, tgt_store, tgt_entry
+        )
+        if st == CDBS_E_NOT_FOUND:
+            return False
+        _check(st, "cdbs_link_remove")
+        return True
+
+    def links(
+        self, entry_store: int, entry_id: int, direction: int, link_type: int
+    ) -> Iterator[Link]:
+        """Enumerate one entry's live edges of a type in a direction.
+
+        :param entry_store: the entry's store id.
+        :param entry_id: the entry id.
+        :param direction: ``LINK_OUT`` or ``LINK_IN``.
+        :param link_type: the link-type id.
+        :returns: an iterator of :class:`Link`.
+        """
+        h = self._handle()
+        prev: _Link | None = None
+        while True:
+            out = _Link()
+            done = c_int(0)
+            _check(
+                self._lib.cdbs_link_list_next(
+                    h,
+                    entry_store,
+                    entry_id,
+                    direction,
+                    link_type,
+                    byref(prev) if prev is not None else None,
+                    byref(out),
+                    byref(done),
+                ),
+                "cdbs_link_list_next",
+            )
+            if done.value:
+                return
+            yield _link_from(out)
+            prev = out
+
+    def scan_links(self) -> Iterator[Link]:
+        """Enumerate every live edge in the store (all types).
+
+        :returns: an iterator of :class:`Link`.
+        """
+        h = self._handle()
+        prev: _Link | None = None
+        while True:
+            out = _Link()
+            done = c_int(0)
+            _check(
+                self._lib.cdbs_link_scan_next(
+                    h, byref(prev) if prev is not None else None, byref(out), byref(done)
+                ),
+                "cdbs_link_scan_next",
+            )
+            if done.value:
+                return
+            yield _link_from(out)
+            prev = out
 
     # ---- read-only inspection (ABI 0.5) ---------------------------------------
 

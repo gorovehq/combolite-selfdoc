@@ -81,3 +81,23 @@ Extended `serve.py` with the relational model over the serve ABI 0.9
 (unknown table, wrong-type value, not-null omitted, bad column type). ruff (+D) /
 mypy-strict / pytest green; full suite 71. Next per-model slices: graph, vector,
 time-series, enclave.
+
+## Update — S5.3: graph / link lane (2026-12-31)
+
+Extended `serve.py` with the graph model over the serve ABI 0.6 (`cdbs_link_*`):
+
+- `LINK_OUT` / `LINK_IN`, `LINK_CARD_*`, `LINK_ON_DELETE_*` constants; the `_Link`
+  struct mirror and the public `Link` edge record (`_link_from` converts).
+- `define_link_type(name, *, cardinality=N_M, enforced=False, on_delete=TOMBSTONE)`,
+  `find_link_type(name) -> id | None`, and idempotent `ensure_link_type`.
+- `link_add(type, src_store, src_entry, tgt_store, tgt_entry, *, weight=0.0)` —
+  returns False on a duplicate live edge (`CDBS_E_EXISTS`); `link_remove(...)` —
+  returns False if absent (`CDBS_E_NOT_FOUND`).
+- `links(entry_store, entry_id, direction, link_type)` (one entry's edges, paged via
+  the `after` cursor) and `scan_links()` (every live edge, all types).
+
+`tests/test_serve_graph.py` (7): define/find, idempotent ensure, add + OUT/IN
+enumeration with weight, duplicate → False, remove (+ second remove False), full
+scan across types, and an enforced-1:1 type refusing a second edge. ruff (+D) /
+mypy-strict / pytest green; full suite 78. Next per-model slices: vector,
+time-series, enclave.
