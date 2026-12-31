@@ -43,5 +43,19 @@ python -m combolite_selfdoc export
 python -m combolite_selfdoc check --from-export docs/adr/_authored.ndjson
 ```
 
+## Agent read surface
+
+An agent reads ADRs from the authored store (the `manage_adr` replacement — no
+8000-char body cap) through JSON-emitting, read-only, fail-closed verbs:
+
+```sh
+python -m combolite_selfdoc list                 # all ADRs' metadata (JSON array)
+python -m combolite_selfdoc get --number 13      # one ADR: metadata + full body + edges
+python -m combolite_selfdoc outline --number 13  # heading tree (level/text/line)
+```
+
+A missing ADR exits non-zero. Writing an ADR stays file-based (edit the `.md`, run
+`export`, commit both).
+
 > Status: S0 scaffold. The all-facets ingest pipeline depends on combolite-core's public
 > facade query surface (CMBQL / `cdb_exec.h`, facade slice F1).
