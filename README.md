@@ -56,10 +56,19 @@ python -m combolite_selfdoc get --number 13      # one ADR: metadata + full body
 python -m combolite_selfdoc outline --number 13  # heading tree (level/text/line)
 python -m combolite_selfdoc search --query "..." --k 5  # nearest ADRs (number/title/slug/score)
 python -m combolite_selfdoc graph --number 13 --depth 2  # cross-reference neighborhood (nodes + edges)
+python -m combolite_selfdoc authored-by --dev alice      # ADRs a developer authored (JSON)
+python -m combolite_selfdoc authors --number 13          # developers who authored an ADR (JSON)
+python -m combolite_selfdoc can-read --dev alice         # ADRs a developer may read (modeled)
+python -m combolite_selfdoc readers --number 13          # developers who may read an ADR (modeled)
 ```
 
 `get` includes the ADR's `supersedes`/`superseded_by`/`references` edges. A missing ADR exits
 non-zero.
+
+The `authored-by` / `authors` / `can-read` / `readers` verbs (ADR-0022) read the multi-rights
+lane: authorship comes from each ADR's optional `## Authors` section (a comma/newline list of
+developer handles). Access (`can-read`/`readers`) is **modeled, not enforced** — the verbs
+report recorded grants; enforcement is a consumer's job.
 
 `search` uses a deterministic **offline stub** embedder by default (lane-proof, not semantic).
 For real semantic search, point it at an OpenAI-compatible embeddings endpoint via the
@@ -80,7 +89,9 @@ calls instead of `manage_adr` (no 8000-char cap). Install the extra and run it:
 
 ```sh
 pip install -e '.[mcp]'
-combolite-selfdoc-mcp          # stdio MCP server; tools: adr_get / adr_list / adr_outline / adr_search / adr_graph
+combolite-selfdoc-mcp          # stdio MCP server
+# tools: adr_get / adr_list / adr_outline / adr_search / adr_graph
+#        adr_authored_by / adr_can_read / adr_authors / adr_readers   (ADR-0022 multi-rights)
 ```
 
 Point an MCP-speaking agent (or the `workflow-knowledge-base` rule) at it. Read-only,

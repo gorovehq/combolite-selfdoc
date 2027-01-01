@@ -181,6 +181,18 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     are retired to stopgap (demoted, not deleted — deletion is a separate confirmed step).
     `memory-graph` untouched. Project-specific relaxation of `workflow-knowledge-base`.
     No code change; the previously-owed codebase-memory ADR mirror is moot. Full suite 110.
+- **Multi-rights slice 4 (DONE, 2027-01-01) — selfdoc#43.** CLI verbs + MCP tools consume the
+  slice-3 accessors (ADR-0022). `cli.py`: `authored-by` / `can-read` (by `--dev`) and `authors`
+  / `readers` (by `--number`), JSON, fail-closed; `_read_store` now also builds the developers
+  lane (`ensure_dev_schema` + `ingest_authorship`) so the verbs see authorship from each ADR's
+  `## Authors`. `mcp_server.py`: `adr_authored_by` / `adr_can_read` / `adr_authors` /
+  `adr_readers` (9 tools total). **Bugfix + regression:** a `traverse` over an *unregistered*
+  link type does not filter, so an unwritten `can_read` wrongly matched the `authored` edges;
+  `ensure_dev_schema` now registers both edge types, and `test_can_read_empty_without_grant_source`
+  locks it. `tests/test_agent_cli.py` (+4) / `test_mcp_server.py` (+3). Full suite 162;
+  ruff/mypy green; parity unaffected. README updated. can_read grants have no markdown source
+  yet (grants are programmatic), so `can-read`/`readers` read empty on the corpus until a grant
+  source lands. Next: `can_read` → repo/enclave targets (slice 5); git-fallback (slice 2b).
 - **Multi-rights slice 3 (DONE, 2027-01-01) — selfdoc#43.** Retrieve accessors for the
   developers lane + authored/can_read edges (ADR-0022). `retrieve.py` gains `authored_by` /
   `can_read` (ADRs one hop fwd out of a developer) and `authors_of` / `readers_of` (developers
