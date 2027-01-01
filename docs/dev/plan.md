@@ -181,6 +181,16 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     are retired to stopgap (demoted, not deleted — deletion is a separate confirmed step).
     `memory-graph` untouched. Project-specific relaxation of `workflow-knowledge-base`.
     No code change; the previously-owed codebase-memory ADR mirror is moot. Full suite 110.
+- **Multi-rights slice 1 (DONE, 2027-01-01) — selfdoc#43.** ADR-0022 (multi-rights, flat;
+  multi-tenancy dropped): `ingest.py` gains a `developers` relational table
+  (`dev_id`/`name`/`handle` — handle, not email) and two `$links` edge types, `authored` and
+  `can_read` (a developer → ADR), via `ensure_dev_schema` / `ingest_developer` /
+  `link_authored` / `link_can_read`. The developer node is its `developers` row (mirrors
+  ADR-node-is-the-spine-row); access is **modeled, not enforced** (enforcement is a consumer).
+  Fail-closed: a grant to a developer/ADR not in the store raises `GrantError`
+  (ADR-0022 cardinality; cross-store, many-to-many). `tests/test_rights.py` (5) prove
+  round-trip, distinct edge types, many-to-many, and both rejection paths. Full suite 149.
+  `can_read` to a repo/enclave target + provenance population are later slices (#43 stays open).
 - **Agent read surface (DONE, 2026-12-31) — #7 read half.** ADR-0015: JSON `get` /
   `list` / `outline` CLI verbs over the persisted authored store (ADR-0013 authoritative),
   read-only, fail-closed, facade-only, no 8000-char body cap — the `manage_adr` read

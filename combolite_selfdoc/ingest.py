@@ -20,6 +20,7 @@ The vector / time-series / enclave models are later slices (S4); see
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -180,6 +181,134 @@ def ingest_links(conn: Conn, records: list[AdrRecord], spine_store: int) -> int:
                 )
                 written += 1
     return written
+
+
+# --- Slice 1 (ADR-0022): developers + access-rights edges -------------------
+# Flat multi-rights: a ``developers`` relational table (attributes) plus two graph
+# edge types into the existing ``$links`` lane -- ``authored`` (a developer wrote
+# an ADR) and ``can_read`` (a developer may read an ADR). No organization entity
+# (ADR-0022 non-goal). A developer node is its row in DEV_STORE (its ``$entry_id``
+# is the link endpoint), mirroring the ADR-node-is-the-spine-row pattern. Access is
+# MODELED, not enforced -- enforcement is a consumer (ADR-0022). ``can_read`` to a
+# repo or enclave target is a later slice (those need node handles ADRs have today).
+DEV_STORE = "developers"
+AUTHORED_TYPE = "authored"
+CAN_READ_TYPE = "can_read"
+
+_DEV_COLUMNS = [
+    Column("dev_id", TYPE_STRING, not_null=True),
+    Column("name", TYPE_STRING),
+    Column("handle", TYPE_STRING),
+]
+
+
+class GrantError(ValueError):
+    """An access-rights edge named a developer or ADR not in the store (fail-closed)."""
+
+
+@dataclass(frozen=True)
+class Developer:
+    """A developer: a stable ``dev_id`` plus display ``name`` and ``handle``.
+
+    ``handle`` is a git/login handle, never an email (privacy, master §5). There is
+    no organization -- developers are flat (ADR-0022).
+    """
+
+    dev_id: str
+    name: str = ""
+    handle: str = ""
+
+
+def ensure_dev_schema(conn: Conn) -> int:
+    """Create the ``developers`` table; return its store id (ADR-0022 slice 1)."""
+    return conn.create_table(DEV_STORE, _DEV_COLUMNS, primary_key=[0])
+
+
+def ingest_developer(conn: Conn, dev: Developer) -> None:
+    """Insert one developer row. Call after :func:`ensure_dev_schema`."""
+    conn.exec(
+        f"INSERT INTO TABLE {quote_str(DEV_STORE)} (dev_id, name, handle) VALUES ("
+        f"{quote_str(dev.dev_id)}, {quote_str(dev.name)}, {quote_str(dev.handle)});"
+    )
+
+
+def _dev_entry_map(conn: Conn) -> dict[str, int]:
+    """Map each ``dev_id`` to its ``developers`` row entry id (the link endpoint)."""
+    rows = conn.query_rows(
+        f'SELECT dev_id, Field("$entry_id") FROM Scan({quote_str(DEV_STORE)})'
+    )
+    out: dict[str, int] = {}
+    for row in rows:
+        dev_id, entry = row[0], row[1]
+        if isinstance(dev_id, str) and isinstance(entry, int):
+            out[dev_id] = entry
+    return out
+
+
+def _link_grant(
+    conn: Conn,
+    dev_id: str,
+    repo: str,
+    number: int,
+    link_type: str,
+    *,
+    spine_store: int,
+    dev_store: int,
+) -> None:
+    """Write one ``developer -link_type-> adr`` edge, fail-closed.
+
+    A grant to a developer or ADR not in the store raises :class:`GrantError`
+    (ADR-0022 cardinality: an edge to a missing entity is rejected, not skipped --
+    unlike a free-text ADR cross-reference, a grant is authored data). Ensures the
+    link type (idempotent). The developer node is ``dev_store:dev_entry``; the ADR
+    node is ``spine_store:adr_entry``.
+    """
+    src = _dev_entry_map(conn).get(dev_id)
+    if src is None:
+        raise GrantError(f"unknown developer {dev_id!r}")
+    dst = _spine_entry_map(conn).get((repo, number))
+    if dst is None:
+        raise GrantError(f"unknown ADR {repo}#{number}")
+    type_id = conn.ensure_link_type(link_type)
+    conn.exec(
+        f"LINK {lit_int(type_id)} "
+        f"FROM {lit_int(dev_store)}:{lit_int(src)} "
+        f"TO {lit_int(spine_store)}:{lit_int(dst)};"
+    )
+
+
+def link_authored(
+    conn: Conn,
+    dev_id: str,
+    repo: str,
+    number: int,
+    *,
+    spine_store: int,
+    dev_store: int,
+) -> None:
+    """Record that ``dev_id`` authored ADR ``(repo, number)`` (ADR-0022). Fail-closed."""
+    _link_grant(
+        conn, dev_id, repo, number, AUTHORED_TYPE, spine_store=spine_store, dev_store=dev_store
+    )
+
+
+def link_can_read(
+    conn: Conn,
+    dev_id: str,
+    repo: str,
+    number: int,
+    *,
+    spine_store: int,
+    dev_store: int,
+) -> None:
+    """Record that ``dev_id`` may read ADR ``(repo, number)`` (ADR-0022). Fail-closed.
+
+    Access is MODELED, not enforced -- enforcement is a consumer. A ``can_read``
+    target that is a repo or enclave is a later slice.
+    """
+    _link_grant(
+        conn, dev_id, repo, number, CAN_READ_TYPE, spine_store=spine_store, dev_store=dev_store
+    )
 
 
 # ---- Vector model (ADR-0002 §4 / ADR-0008 S4a): semantic ADR search. ----
