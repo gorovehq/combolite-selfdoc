@@ -34,9 +34,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import embed, generator, ingest, retrieve
 from . import export as export_mod
-from . import generator, ingest, retrieve
-from .embed import StubEmbedder
 from .facade import BindingError, Conn
 from .ingest import BODY_MAX_BYTES
 from .parser import AdrParseError
@@ -168,8 +167,9 @@ def _read_store(adr_dir: str | Path, repo: str, export: str | Path | None) -> It
                 records = ingest.ingest_dir(conn, adr_dir, repo)
             # The agent read surface needs the full graph + vector lanes, unlike the
             # content-only parity builders: wire cross-reference edges and embeddings.
+            # The embedder is env-selected (offline stub by default); search uses the same.
             ingest.ingest_links(conn, records, spine)
-            embedder = StubEmbedder()
+            embedder = embed.from_env()
             ingest.ensure_vector_schema(conn, embedder)
             ingest.ingest_vectors(conn, records, embedder)
             yield conn
@@ -318,7 +318,7 @@ def cmd_search(
     """
     try:
         with _read_store(adr_dir, repo, export) as conn:
-            hits = retrieve.semantic_search(conn, query, k=k)
+            hits = retrieve.semantic_search(conn, query, k=k, embedder=embed.from_env())
             results = [
                 {"number": h.adr.number, "title": h.adr.title, "slug": h.adr.slug, "score": h.score}
                 for h in hits

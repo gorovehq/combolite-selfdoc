@@ -56,9 +56,20 @@ python -m combolite_selfdoc search --query "..." --k 5  # nearest ADRs (number/t
 python -m combolite_selfdoc graph --number 13 --depth 2  # cross-reference neighborhood (nodes + edges)
 ```
 
-`get` includes the ADR's `supersedes`/`superseded_by`/`references` edges; `search` uses a
-deterministic offline stub embedder (lane-proof, not semantic — a real model is pluggable).
-A missing ADR exits non-zero.
+`get` includes the ADR's `supersedes`/`superseded_by`/`references` edges. A missing ADR exits
+non-zero.
+
+`search` uses a deterministic **offline stub** embedder by default (lane-proof, not semantic).
+For real semantic search, point it at an OpenAI-compatible embeddings endpoint via the
+environment (the key comes from your secret store / a git-ignored `.env`, never committed):
+
+```sh
+export SELFDOC_EMBEDDER=api
+export SELFDOC_EMBED_ENDPOINT=https://api.example.com/v1/embeddings
+export SELFDOC_EMBED_MODEL=text-embedding-3-small
+export SELFDOC_EMBED_DIMS=1536
+export SELFDOC_EMBED_API_KEY=...        # from the secret manager, not the repo
+```
 
 ### MCP server
 
