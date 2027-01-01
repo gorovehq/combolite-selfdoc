@@ -14,7 +14,9 @@ over every ingest and retrieval point.
   database — combolite is the authored source.
 
 See `docs/adr/0001-combolite-self-documenting-store.md` for the architecture decision and
-`docs/dev/plan.md` for the sliced delivery plan.
+`docs/dev/plan.md` for the sliced delivery plan. **New to authoring?** Start with
+`docs/authoring-guide.md` — how a doc (ADR, graph, metrics) gets into the self-stored repo,
+end to end.
 
 ## Generate / verify (CLI)
 
