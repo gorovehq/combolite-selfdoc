@@ -82,7 +82,21 @@ combolite-selfdoc-mcp          # stdio MCP server; tools: adr_get / adr_list / a
 ```
 
 Point an MCP-speaking agent (or the `workflow-knowledge-base` rule) at it. Read-only,
-facade-only. Writing an ADR stays file-based (edit the `.md`, run
+facade-only.
+
+## Fuzzing the parser
+
+The ADR parser is gated per-commit by deterministic property-based fuzz
+(`tests/test_parser_fuzz.py`, Hypothesis). Coverage-guided fuzzing is an on-demand extra
+(atheris needs libFuzzer/clang; not in CI):
+
+```sh
+pip install -e '.[fuzz]'
+mkdir -p fuzz/corpus && cp docs/adr/[0-9]*.md fuzz/corpus/   # seed a copy (keep docs/adr clean)
+python fuzz/fuzz_parser.py -max_total_time=60 fuzz/corpus    # corpus grows here (git-ignored)
+```
+
+A crash becomes a committed regression test. (Hosted scheduling is deferred under the CI hold.) Writing an ADR stays file-based (edit the `.md`, run
 `export`, commit both).
 
 > Status: S0 scaffold. The all-facets ingest pipeline depends on combolite-core's public

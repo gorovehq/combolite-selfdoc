@@ -186,6 +186,11 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
   read-only, fail-closed, facade-only, no 8000-char body cap — the `manage_adr` read
   replacement an agent shells to. Built on `retrieve.py` (#6, closed). `tests/test_agent_cli.py`
   (5). Follow-ups keep #7 open: `search` (needs embedder) + `graph_query`, and an MCP wrapper.
+- **Coverage-guided fuzz (DONE/on-demand, 2026-12-31) — selfdoc#33 harness.** ADR-0021:
+  `fuzz/fuzz_parser.py` atheris target over `parse_adr_text` (fail-closed contract), opt-in
+  `fuzz` extra (`atheris==3.1.0`, not dev/CI), seeded from the committed ADRs, corpus/crash
+  artifacts git-ignored; kept out of the pytest tree. 46s local run = 18.6M execs, 0 crashes.
+  Hosted scheduled gate deferred under the CI hold (gated); #33 stays open for that wiring.
 - **Keyed API embedder (DONE, 2026-12-31) — closes #38.** ADR-0020: `embed.ApiEmbedder`
   (OpenAI-compatible endpoint, injectable stdlib-urllib transport, unit-normalized, fail-closed)
   + `embed.from_env()` selector (`SELFDOC_EMBEDDER=api` with `_ENDPOINT/_MODEL/_DIMS/_API_KEY`

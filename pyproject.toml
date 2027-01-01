@@ -23,6 +23,10 @@ dev = ["pytest==9.2.0", "ruff==0.17.8", "mypy==2.5.0", "hypothesis==6.179.0", "m
 # The MCP server (agent ADR store). The young mcp SDK is an opt-in extra, kept out
 # of the empty core dependency set; pinned exact. Install with '.[mcp]'.
 mcp = ["mcp==2.4.1"]
+# Coverage-guided fuzzing (selfdoc#33). atheris needs libFuzzer/clang and is
+# platform-specific, so it is an opt-in extra, NOT in dev/CI per-commit; the
+# deterministic Hypothesis property suite is the per-commit gate. Install '.[fuzz]'.
+fuzz = ["atheris==3.1.0"]
 
 [tool.setuptools]
 packages = ["combolite_selfdoc"]
