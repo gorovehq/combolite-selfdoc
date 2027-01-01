@@ -17,7 +17,17 @@ pytest.importorskip("mcp")
 from combolite_selfdoc import ingest, mcp_server, parser  # noqa: E402
 
 _ADR_DIR = Path(__file__).resolve().parent.parent / "docs" / "adr"
-_EXPECTED_TOOLS = {"adr_get", "adr_list", "adr_outline", "adr_search", "adr_graph"}
+_EXPECTED_TOOLS = {
+    "adr_get",
+    "adr_list",
+    "adr_outline",
+    "adr_search",
+    "adr_graph",
+    "adr_authored_by",
+    "adr_can_read",
+    "adr_authors",
+    "adr_readers",
+}
 
 
 def _committed_count() -> int:
@@ -84,8 +94,26 @@ def test_graph_adr_missing_raises() -> None:
         mcp_server.graph_adr(99999, 1)
 
 
+def test_authors_empty_for_adr_without_authors() -> None:
+    """A committed ADR carries no ## Authors section yet → authors/readers are empty, not errors."""
+    assert mcp_server.get_authors(13) == []
+    assert mcp_server.get_readers(13) == []
+
+
+def test_authors_missing_adr_raises() -> None:
+    """``get_authors`` on a missing ADR raises ValueError (fail-closed)."""
+    with pytest.raises(ValueError, match="not found"):
+        mcp_server.get_authors(99999)
+
+
+def test_authored_by_empty_for_unknown_developer() -> None:
+    """``get_authored_by`` / ``get_can_read`` return [] for a developer not in the store."""
+    assert mcp_server.get_authored_by("nobody") == []
+    assert mcp_server.get_can_read("nobody") == []
+
+
 def test_build_server_registers_the_read_tools() -> None:
-    """``build_server`` registers exactly the four read tools."""
+    """``build_server`` registers exactly the expected read tools."""
     server = mcp_server.build_server()
     tools = asyncio.run(server.list_tools())
     assert {t.name for t in tools} == _EXPECTED_TOOLS

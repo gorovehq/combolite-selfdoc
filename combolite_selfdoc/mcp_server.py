@@ -6,9 +6,10 @@ the in-repo authored store authoritative; this wraps the proven read verbs
 of codebase-memory's `manage_adr` (whose 8000-char document cap ADR-0017 showed combolite
 does not have). Read-only, facade-only (ADR-0003), fail-closed.
 
-Tools: ``adr_get`` / ``adr_list`` / ``adr_outline`` / ``adr_search`` / ``adr_graph``. The data
-functions are pure (return JSON-able values) so they unit-test without a live transport;
-:func:`build_server` registers them and :func:`main` runs a stdio server.
+Tools: ``adr_get`` / ``adr_list`` / ``adr_outline`` / ``adr_search`` / ``adr_graph`` and the
+multi-rights reads ``adr_authored_by`` / ``adr_can_read`` / ``adr_authors`` / ``adr_readers``
+(ADR-0022). The data functions are pure (return JSON-able values) so they unit-test without a
+live transport; :func:`build_server` registers them and :func:`main` runs a stdio server.
 
 Requires the optional ``mcp`` extra (``pip install -e '.[mcp]'``); the young ``mcp`` SDK is
 pinned and kept out of the core/dev dependency set.
@@ -24,6 +25,7 @@ from .cli import (
     _DEFAULT_EXPORT,
     _DEFAULT_REPO,
     _HEADING,
+    _dev_dict,
     _meta_dict,
     _read_store,
 )
@@ -114,6 +116,40 @@ def search_adrs(query: str, k: int = 5) -> list[dict[str, object]]:
         ]
 
 
+def get_authored_by(dev_id: str) -> list[dict[str, object]]:
+    """Return the ADRs ``dev_id`` authored (metadata, no body), ordered (ADR-0022)."""
+    with _read_store(_ADR_DIR, _REPO, _EXPORT) as conn:
+        return [_meta_dict(m) for m in retrieve.authored_by(conn, dev_id)]
+
+
+def get_can_read(dev_id: str) -> list[dict[str, object]]:
+    """Return the ADRs ``dev_id`` may read (ADR-0022; modeled, not enforced)."""
+    with _read_store(_ADR_DIR, _REPO, _EXPORT) as conn:
+        return [_meta_dict(m) for m in retrieve.can_read(conn, dev_id)]
+
+
+def get_authors(number: int) -> list[dict[str, str]]:
+    """Return the developers who authored ADR ``number`` (ADR-0022).
+
+    :raises ValueError: if no such ADR exists (fail-closed).
+    """
+    with _read_store(_ADR_DIR, _REPO, _EXPORT) as conn:
+        if retrieve.get_meta(conn, _REPO, number) is None:
+            raise ValueError(f"ADR not found: {_REPO} #{number}")
+        return [_dev_dict(d) for d in retrieve.authors_of(conn, _REPO, number)]
+
+
+def get_readers(number: int) -> list[dict[str, str]]:
+    """Return the developers who may read ADR ``number`` (ADR-0022; modeled, not enforced).
+
+    :raises ValueError: if no such ADR exists (fail-closed).
+    """
+    with _read_store(_ADR_DIR, _REPO, _EXPORT) as conn:
+        if retrieve.get_meta(conn, _REPO, number) is None:
+            raise ValueError(f"ADR not found: {_REPO} #{number}")
+        return [_dev_dict(d) for d in retrieve.readers_of(conn, _REPO, number)]
+
+
 def build_server() -> MCPServer:
     """Build the MCP server with the selfdoc read tools registered.
 
@@ -133,6 +169,10 @@ def build_server() -> MCPServer:
     server.tool(name="adr_outline", description="One ADR's heading outline.")(outline_adr)
     server.tool(name="adr_search", description="Nearest ADRs to a query.")(search_adrs)
     server.tool(name="adr_graph", description="An ADR's cross-reference neighborhood.")(graph_adr)
+    server.tool(name="adr_authored_by", description="ADRs a developer authored.")(get_authored_by)
+    server.tool(name="adr_can_read", description="ADRs a developer may read.")(get_can_read)
+    server.tool(name="adr_authors", description="Developers who authored an ADR.")(get_authors)
+    server.tool(name="adr_readers", description="Developers who may read an ADR.")(get_readers)
     return server
 
 

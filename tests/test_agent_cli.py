@@ -134,3 +134,50 @@ def test_graph_bad_depth_fails_closed(capsys: pytest.CaptureFixture[str]) -> Non
     """A non-positive ``--depth`` exits non-zero with empty stdout."""
     assert cli.main(["graph", "--number", "13", "--depth", "0"]) == 1
     assert capsys.readouterr().out == ""
+
+
+def _authors_corpus(tmp_path: Path, authors: list[str]) -> Path:
+    """A temp ADR dir with one ADR carrying a ``## Authors`` section (slice 4)."""
+    d = tmp_path / "adr"
+    d.mkdir()
+    body = (
+        "# 1. One\n\n## Status\nProposed — 2027-01-01\n\n"
+        "## Context\nBody.\n\n## Authors\n" + ", ".join(authors) + "\n"
+    )
+    (d / "0001-one.md").write_text(body, encoding="utf-8")
+    return d
+
+
+def test_authored_by_and_authors_verbs(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """``authored-by`` / ``authors`` read authorship from the ## Authors section (ADR-0022)."""
+    d = _authors_corpus(tmp_path, ["alice", "bob"])
+    absent = str(tmp_path / "absent.ndjson")  # force the adr-dir path, not the committed export
+    base = ["--adr-dir", str(d)]
+    tail = ["--from-export", absent]
+    assert cli.main([*base, "authored-by", "--dev", "alice", *tail]) == 0
+    assert [r["number"] for r in json.loads(capsys.readouterr().out)] == [1]
+    assert cli.main([*base, "authors", "--number", "1", *tail]) == 0
+    assert [x["dev_id"] for x in json.loads(capsys.readouterr().out)] == ["alice", "bob"]
+
+
+def test_authors_missing_adr_exits_1(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """``authors`` on an absent ADR fails closed (exit 1)."""
+    d = _authors_corpus(tmp_path, ["alice"])
+    absent = str(tmp_path / "absent.ndjson")
+    argv = ["--adr-dir", str(d), "authors", "--number", "9999", "--from-export", absent]
+    assert cli.main(argv) == 1
+
+
+def test_can_read_empty_without_grant_source(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """``can-read`` returns [] (no grant source in the markdown yet), exit 0."""
+    d = _authors_corpus(tmp_path, ["alice"])
+    absent = str(tmp_path / "absent.ndjson")
+    argv = ["--adr-dir", str(d), "can-read", "--dev", "alice", "--from-export", absent]
+    assert cli.main(argv) == 0
+    assert json.loads(capsys.readouterr().out) == []

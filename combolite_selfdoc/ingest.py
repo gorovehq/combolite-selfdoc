@@ -220,8 +220,17 @@ class Developer:
 
 
 def ensure_dev_schema(conn: Conn) -> int:
-    """Create the ``developers`` table; return its store id (ADR-0022 slice 1)."""
-    return conn.create_table(DEV_STORE, _DEV_COLUMNS, primary_key=[0])
+    """Create the ``developers`` table + register its edge types; return its store id.
+
+    Registers ``authored`` and ``can_read`` (idempotent) so a reader can filter on
+    either type even before any edge of that type exists -- a ``traverse`` over an
+    unregistered link type does not filter, so an unwritten ``can_read`` would wrongly
+    match the ``authored`` edges (ADR-0022 slice 1).
+    """
+    store = conn.create_table(DEV_STORE, _DEV_COLUMNS, primary_key=[0])
+    conn.ensure_link_type(AUTHORED_TYPE)
+    conn.ensure_link_type(CAN_READ_TYPE)
+    return store
 
 
 def ingest_developer(conn: Conn, dev: Developer) -> None:

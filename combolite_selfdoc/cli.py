@@ -18,6 +18,8 @@ the persisted authored store (facade-only, no 8000-char body cap):
 - ``outline`` — one ADR's heading outline (level + text + line).
 - ``search`` — the nearest ADRs to a query.
 - ``graph`` — one ADR's cross-reference neighborhood (nodes + directed edges) to a depth.
+- ``authored-by`` / ``can-read`` — the ADRs a developer authored / may read (ADR-0022).
+- ``authors`` / ``readers`` — the developers who authored / may read one ADR (ADR-0022).
 
 Run as ``python -m combolite_selfdoc <command>``. The engine library is resolved by
 :class:`facade.Conn` (``$COMBOLITE_LIB`` or the umbrella build).
@@ -172,6 +174,11 @@ def _read_store(adr_dir: str | Path, repo: str, export: str | Path | None) -> It
             embedder = embed.from_env()
             ingest.ensure_vector_schema(conn, embedder)
             ingest.ingest_vectors(conn, records, embedder)
+            # Multi-rights lane (ADR-0022): developers + authored edges, from each ADR's
+            # committed ## Authors section. can_read grants have no markdown source yet, so
+            # the can-read/readers verbs read back empty until a grant source lands.
+            dev_store = ingest.ensure_dev_schema(conn)
+            ingest.ingest_authorship(conn, records, spine_store=spine, dev_store=dev_store)
             yield conn
         finally:
             conn.close()
@@ -187,6 +194,11 @@ def _meta_dict(meta: retrieve.AdrMeta) -> dict[str, object]:
         "date": meta.date,
         "slug": meta.slug,
     }
+
+
+def _dev_dict(dev: ingest.Developer) -> dict[str, str]:
+    """Render a :class:`ingest.Developer` as a plain JSON-serializable dict."""
+    return {"dev_id": dev.dev_id, "name": dev.name, "handle": dev.handle}
 
 
 def cmd_get(adr_dir: str | Path, repo: str, number: int, export: str | Path | None) -> int:
@@ -330,6 +342,66 @@ def cmd_search(
     return 0
 
 
+def cmd_authored_by(adr_dir: str | Path, repo: str, dev_id: str, export: str | Path | None) -> int:
+    """Print the ADRs ``dev_id`` authored as a JSON array; return 0 (empty if none)."""
+    try:
+        with _read_store(adr_dir, repo, export) as conn:
+            metas = [_meta_dict(m) for m in retrieve.authored_by(conn, dev_id)]
+    except (AdrParseError, BindingError, OSError, ValueError) as exc:
+        print(f"authored-by failed: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(metas, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_can_read(adr_dir: str | Path, repo: str, dev_id: str, export: str | Path | None) -> int:
+    """Print the ADRs ``dev_id`` may read as a JSON array; return 0 (empty if none).
+
+    Access is modeled, not enforced -- this reports the recorded ``can_read`` grants.
+    """
+    try:
+        with _read_store(adr_dir, repo, export) as conn:
+            metas = [_meta_dict(m) for m in retrieve.can_read(conn, dev_id)]
+    except (AdrParseError, BindingError, OSError, ValueError) as exc:
+        print(f"can-read failed: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(metas, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_authors(adr_dir: str | Path, repo: str, number: int, export: str | Path | None) -> int:
+    """Print the developers who authored ADR ``number`` as JSON; return 1 if absent."""
+    try:
+        with _read_store(adr_dir, repo, export) as conn:
+            if retrieve.get_meta(conn, repo, number) is None:
+                print(f"ADR not found: {repo} #{number}", file=sys.stderr)
+                return 1
+            devs = [_dev_dict(d) for d in retrieve.authors_of(conn, repo, number)]
+    except (AdrParseError, BindingError, OSError, ValueError) as exc:
+        print(f"authors failed: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(devs, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_readers(adr_dir: str | Path, repo: str, number: int, export: str | Path | None) -> int:
+    """Print the developers who may read ADR ``number`` as JSON; return 1 if absent.
+
+    Access is modeled, not enforced -- this reports the recorded ``can_read`` grants.
+    """
+    try:
+        with _read_store(adr_dir, repo, export) as conn:
+            if retrieve.get_meta(conn, repo, number) is None:
+                print(f"ADR not found: {repo} #{number}", file=sys.stderr)
+                return 1
+            devs = [_dev_dict(d) for d in retrieve.readers_of(conn, repo, number)]
+    except (AdrParseError, BindingError, OSError, ValueError) as exc:
+        print(f"readers failed: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(devs, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Parse arguments and dispatch a subcommand; return its exit code.
 
@@ -367,6 +439,18 @@ def main(argv: list[str] | None = None) -> int:
     grf.add_argument("--number", type=int, required=True, help="ADR number")
     grf.add_argument("--depth", type=int, default=1, help="max hops to traverse (>= 1)")
     grf.add_argument("--from-export", default=None, help="NDJSON authored export to read from")
+    aby = sub.add_parser("authored-by", help="print the ADRs a developer authored as JSON")
+    aby.add_argument("--dev", required=True, help="developer id")
+    aby.add_argument("--from-export", default=None, help="NDJSON authored export to read from")
+    car = sub.add_parser("can-read", help="print the ADRs a developer may read as JSON")
+    car.add_argument("--dev", required=True, help="developer id")
+    car.add_argument("--from-export", default=None, help="NDJSON authored export to read from")
+    aut = sub.add_parser("authors", help="print the developers who authored an ADR as JSON")
+    aut.add_argument("--number", type=int, required=True, help="ADR number")
+    aut.add_argument("--from-export", default=None, help="NDJSON authored export to read from")
+    rdr = sub.add_parser("readers", help="print the developers who may read an ADR as JSON")
+    rdr.add_argument("--number", type=int, required=True, help="ADR number")
+    rdr.add_argument("--from-export", default=None, help="NDJSON authored export to read from")
 
     args = parser.parse_args(argv)
     dispatch: dict[str, Callable[[], int]] = {
@@ -380,5 +464,9 @@ def main(argv: list[str] | None = None) -> int:
         "graph": lambda: cmd_graph(
             args.adr_dir, args.repo, args.number, args.depth, args.from_export
         ),
+        "authored-by": lambda: cmd_authored_by(args.adr_dir, args.repo, args.dev, args.from_export),
+        "can-read": lambda: cmd_can_read(args.adr_dir, args.repo, args.dev, args.from_export),
+        "authors": lambda: cmd_authors(args.adr_dir, args.repo, args.number, args.from_export),
+        "readers": lambda: cmd_readers(args.adr_dir, args.repo, args.number, args.from_export),
     }
     return dispatch[args.command]()
