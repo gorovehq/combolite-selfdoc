@@ -181,6 +181,17 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     are retired to stopgap (demoted, not deleted — deletion is a separate confirmed step).
     `memory-graph` untouched. Project-specific relaxation of `workflow-knowledge-base`.
     No code change; the previously-owed codebase-memory ADR mirror is moot. Full suite 110.
+- **Multi-rights slice 2 (DONE, 2027-01-01) — selfdoc#43.** Authored provenance population
+  (ADR-0022 default #1, authored half). `parser.py` extracts an optional `## Authors` section
+  (committed in the body, so it round-trips through the export, parity-gated, no new field) into
+  `AdrRecord.authors` (handles, document order, de-duplicated; handle not email). `ingest.py`
+  gains `ingest_authorship`: rebuilds `developers` rows (idempotent, skips existing) + `authored`
+  edges from those sections, many-to-many. `tests/test_provenance.py` (5) prove parse
+  order/dedup/marker-stripping, population + many-to-many edges, and skip-existing. Full suite
+  154. **Deferred to slice 2b:** git-derived authorship fallback for ADRs with no `## Authors`
+  section (non-hermetic; needs a privacy decision on git-name→handle mapping). No committed ADR
+  carries an `## Authors` section yet (authorship is data entry / the git-fallback's job), so
+  parity is unaffected.
 - **Multi-rights slice 1 (DONE, 2027-01-01) — selfdoc#43.** ADR-0022 (multi-rights, flat;
   multi-tenancy dropped): `ingest.py` gains a `developers` relational table
   (`dev_id`/`name`/`handle` — handle, not email) and two `$links` edge types, `authored` and

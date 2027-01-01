@@ -29,6 +29,13 @@ _STATUS_SECTION = re.compile(r"^##\s+Status\s*$\n+(.+?)\s*$", re.MULTILINE)
 # A leading status word, up to the first clause/paren/semicolon/comma.
 _STATUS_WORD = re.compile(r"^([A-Za-z][A-Za-z /-]*?)(?:\s*[;(,]|$)")
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# Authorship (ADR-0022 slice 2): an optional ``## Authors`` section is the authored,
+# committed, round-tripping provenance source -- a comma/newline list of developer
+# handles. It lives in the markdown body, so it is exported and parity-gated with no
+# new field; the developers + ``authored`` edges are rebuilt from it at ingest.
+_AUTHORS_SECTION = re.compile(
+    r"^##\s+Authors\s*$\n(.*?)(?=^#{1,6}\s|\Z)", re.MULTILINE | re.DOTALL
+)
 
 # Cross-reference forms (S2.2b). An ADR number is 3-4 digits; the explicit forms
 # below are unambiguous. ``_ADR_BARE`` (zero-padded, e.g. 0024) is only trusted
@@ -64,6 +71,11 @@ class AdrRecord:
     # Both are sorted, de-duplicated, and exclude this ADR's own number.
     supersedes: tuple[int, ...] = field(default_factory=tuple)
     references: tuple[int, ...] = field(default_factory=tuple)
+    # Authorship (ADR-0022 slice 2): developer handles from the ``## Authors``
+    # section, in document order, de-duplicated. Empty when the section is absent
+    # (git-derived fallback is a later slice). These are committed (in the body) and
+    # drive the ``developers`` rows + ``authored`` edges rebuilt at ingest.
+    authors: tuple[str, ...] = field(default_factory=tuple)
 
     @property
     def slug(self) -> str:
@@ -114,6 +126,25 @@ def _cross_refs(text: str, self_number: int) -> tuple[tuple[int, ...], tuple[int
     return tuple(sorted(supersedes)), tuple(sorted(references))
 
 
+def _parse_authors(text: str) -> tuple[str, ...]:
+    """Developer handles from the ``## Authors`` section, in order, de-duplicated.
+
+    Lenient like the rest of the parser: the section body is split on commas and
+    newlines, each token stripped of list/bold markers. Empty when the section is
+    absent. A handle is used verbatim as the developer id (ADR-0022; handle, not
+    email).
+    """
+    m = _AUTHORS_SECTION.search(text)
+    if not m:
+        return ()
+    out: list[str] = []
+    for raw in re.split(r"[,\n]", m.group(1)):
+        tok = raw.strip().strip("-* \t")
+        if tok and tok not in out:
+            out.append(tok)
+    return tuple(out)
+
+
 def parse_adr_text(text: str, repo: str, source_path: str = "") -> AdrRecord:
     """Parse ADR markdown ``text`` for ``repo`` into an :class:`AdrRecord`."""
     h1 = _H1.search(text)
@@ -142,6 +173,7 @@ def parse_adr_text(text: str, repo: str, source_path: str = "") -> AdrRecord:
         date = iso.group(0) if iso else ""
 
     supersedes, references = _cross_refs(text, number)
+    authors = _parse_authors(text)
 
     return AdrRecord(
         repo=repo,
@@ -153,6 +185,7 @@ def parse_adr_text(text: str, repo: str, source_path: str = "") -> AdrRecord:
         source_path=source_path,
         supersedes=supersedes,
         references=references,
+        authors=authors,
     )
 
 
