@@ -1,0 +1,132 @@
+"""MCP server exposing selfdoc's read surface — combolite as the ADR store (#7).
+
+The capstone of the source-of-truth flip: ADR-0013 retired the external mirrors and made
+the in-repo authored store authoritative; this wraps the proven read verbs
+(:mod:`combolite_selfdoc.cli`) as MCP tools so an agent reads ADRs from combolite instead
+of codebase-memory's `manage_adr` (whose 8000-char document cap ADR-0017 showed combolite
+does not have). Read-only, facade-only (ADR-0003), fail-closed.
+
+Tools: ``adr_get`` / ``adr_list`` / ``adr_outline`` / ``adr_search``. The data functions are
+pure (return JSON-able values) so they unit-test without a live transport; :func:`build_server`
+registers them and :func:`main` runs a stdio server.
+
+Requires the optional ``mcp`` extra (``pip install -e '.[mcp]'``); the young ``mcp`` SDK is
+pinned and kept out of the core/dev dependency set.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from . import retrieve
+from .cli import (
+    _DEFAULT_ADR_DIR,
+    _DEFAULT_EXPORT,
+    _DEFAULT_REPO,
+    _HEADING,
+    _meta_dict,
+    _read_store,
+)
+
+if TYPE_CHECKING:
+    from mcp.server.mcpserver import MCPServer
+
+_ADR_DIR = _DEFAULT_ADR_DIR
+_REPO = _DEFAULT_REPO
+_EXPORT = _DEFAULT_EXPORT
+
+
+def get_adr(number: int) -> dict[str, object]:
+    """Return ADR ``number`` as metadata + full body + cross-reference edges.
+
+    :param number: the ADR number.
+    :returns: the ADR record (repo/number/title/status/date/slug/body + edge lists).
+    :raises ValueError: if no such ADR exists (fail-closed).
+    """
+    with _read_store(_ADR_DIR, _REPO, _EXPORT) as conn:
+        meta = retrieve.get_meta(conn, _REPO, number)
+        if meta is None:
+            raise ValueError(f"ADR not found: {_REPO} #{number}")
+        record = _meta_dict(meta)
+        record["body"] = retrieve.get_body(conn, _REPO, number) or ""
+        record["supersedes"] = [m.number for m in retrieve.get_supersedes(conn, _REPO, number)]
+        record["superseded_by"] = [
+            m.number for m in retrieve.get_superseded_by(conn, _REPO, number)
+        ]
+        record["references"] = [m.number for m in retrieve.get_references(conn, _REPO, number)]
+        return record
+
+
+def list_adrs() -> list[dict[str, object]]:
+    """Return every ADR's metadata (no body), ordered by number."""
+    with _read_store(_ADR_DIR, _REPO, _EXPORT) as conn:
+        return [_meta_dict(m) for m in retrieve.list_adrs(conn, _REPO)]
+
+
+def outline_adr(number: int) -> list[dict[str, object]]:
+    """Return ADR ``number``'s heading outline (level + text + line).
+
+    :param number: the ADR number.
+    :returns: one entry per heading.
+    :raises ValueError: if no such ADR exists (fail-closed).
+    """
+    with _read_store(_ADR_DIR, _REPO, _EXPORT) as conn:
+        body = retrieve.get_body(conn, _REPO, number)
+        if body is None:
+            raise ValueError(f"ADR not found: {_REPO} #{number}")
+    return [
+        {"level": len(m.group(1)), "text": m.group(2), "line": body.count("\n", 0, m.start()) + 1}
+        for m in _HEADING.finditer(body)
+    ]
+
+
+def search_adrs(query: str, k: int = 5) -> list[dict[str, object]]:
+    """Return the ``k`` ADRs nearest to ``query`` (number/title/slug/score).
+
+    :param query: the free-text query.
+    :param k: the number of hits (>= 1).
+    :returns: nearest hits, nearest first.
+    :raises ValueError: if ``k`` is not positive (fail-closed).
+    """
+    with _read_store(_ADR_DIR, _REPO, _EXPORT) as conn:
+        hits = retrieve.semantic_search(conn, query, k=k)
+        return [
+            {"number": h.adr.number, "title": h.adr.title, "slug": h.adr.slug, "score": h.score}
+            for h in hits
+        ]
+
+
+def build_server() -> MCPServer:
+    """Build the MCP server with the selfdoc read tools registered.
+
+    :returns: an :class:`MCPServer` ready to :meth:`run`.
+    """
+    from mcp.server.mcpserver import MCPServer  # noqa: PLC0415  # optional extra: lazy import
+
+    server: MCPServer = MCPServer(
+        name="combolite-selfdoc",
+        instructions=(
+            "Read combolite's own ADRs from its self-documenting store: get an ADR with its "
+            "full body and cross-reference edges, list ADRs, outline one, or search."
+        ),
+    )
+    server.tool(name="adr_get", description="One ADR: metadata + full body + edges.")(get_adr)
+    server.tool(name="adr_list", description="Every ADR's metadata (no body).")(list_adrs)
+    server.tool(name="adr_outline", description="One ADR's heading outline.")(outline_adr)
+    server.tool(name="adr_search", description="Nearest ADRs to a query.")(search_adrs)
+    return server
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the stdio MCP server; return a process exit code.
+
+    :param argv: unused (accepted for a uniform entry-point signature).
+    :returns: 0.
+    """
+    del argv
+    build_server().run("stdio")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

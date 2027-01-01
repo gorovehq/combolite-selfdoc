@@ -186,6 +186,12 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
   read-only, fail-closed, facade-only, no 8000-char body cap — the `manage_adr` read
   replacement an agent shells to. Built on `retrieve.py` (#6, closed). `tests/test_agent_cli.py`
   (5). Follow-ups keep #7 open: `search` (needs embedder) + `graph_query`, and an MCP wrapper.
+- **MCP server (DONE, 2026-12-31) — satisfies #7.** ADR-0018: `combolite_selfdoc/mcp_server.py`
+  exposes the read surface as MCP tools (`adr_get`/`adr_list`/`adr_outline`/`adr_search`) via the
+  `mcp` 2.4.1 SDK — combolite as the `manage_adr` replacement, no 8000-char cap. Pure tool data
+  functions (unit-tested, 6) reuse the CLI read store; `mcp` is an opt-in extra (`.[mcp]`), lazily
+  imported, entry point `combolite-selfdoc-mcp`. Both MCP + CLI now deliver #7's ask. Full suite 132.
+  Follow-ups (new issue, not #7): real keyed `Embedder`; broader `graph_query`.
 - **No-char-limit proven (DONE, 2026-12-31) — closes #8.** ADR-0017: `tests/test_large_body.py`
   proves a body over the 8000-char cap and over 64 KB (overflow pages) round-trips byte-exact;
   the configured ceiling (`BODY_MAX_BYTES` 1 MiB, ~130× the 8000-char `set_sections` cap) rejects
