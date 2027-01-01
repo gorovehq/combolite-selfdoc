@@ -57,7 +57,20 @@ python -m combolite_selfdoc search --query "..." --k 5  # nearest ADRs (number/t
 
 `get` includes the ADR's `supersedes`/`superseded_by`/`references` edges; `search` uses a
 deterministic offline stub embedder (lane-proof, not semantic — a real model is pluggable).
-A missing ADR exits non-zero. Writing an ADR stays file-based (edit the `.md`, run
+A missing ADR exits non-zero.
+
+### MCP server
+
+The same read surface is exposed as an MCP server — combolite as the ADR store an agent
+calls instead of `manage_adr` (no 8000-char cap). Install the extra and run it:
+
+```sh
+pip install -e '.[mcp]'
+combolite-selfdoc-mcp          # stdio MCP server; tools: adr_get / adr_list / adr_outline / adr_search
+```
+
+Point an MCP-speaking agent (or the `workflow-knowledge-base` rule) at it. Read-only,
+facade-only. Writing an ADR stays file-based (edit the `.md`, run
 `export`, commit both).
 
 > Status: S0 scaffold. The all-facets ingest pipeline depends on combolite-core's public
