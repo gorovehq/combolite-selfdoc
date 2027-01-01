@@ -21,7 +21,10 @@ from .cmbql import lit_int, quote_str
 from .embed import Embedder, StubEmbedder
 from .facade import Conn, Row, Vector
 from .ingest import (
+    AUTHORED_TYPE,
     BODY_STORE,
+    CAN_READ_TYPE,
+    DEV_STORE,
     EMBARGO_META,
     EMBARGO_STORE,
     MAP_STORE,
@@ -30,6 +33,7 @@ from .ingest import (
     SUPERSEDES_TYPE,
     TS_STORE,
     VEC_STORE,
+    Developer,
     _cadence_series_id,
 )
 
@@ -404,3 +408,84 @@ def get_embargoed(conn: Conn) -> list[tuple[str, int, str]]:
         if isinstance(r[0], str) and isinstance(r[1], int) and isinstance(r[2], str):
             out.append((r[0], r[1], r[2]))
     return out
+
+
+# --- Multi-rights accessors (ADR-0022 slice 3) -----------------------------
+# Read the developers lane + authored/can_read edges back. A developer node is its
+# ``developers`` row; an edge is dev -> ADR, so fwd from a developer reaches ADRs
+# (spine) and rev from an ADR reaches developers. Access is MODELED, not enforced:
+# ``can_read`` reports the recorded grants; enforcement is a consumer (ADR-0022).
+def _dev_index(conn: Conn) -> tuple[dict[str, int], dict[int, Developer]]:
+    """Index developers once: ``dev_id -> entry id`` and ``entry id -> Developer``."""
+    rows = conn.query_rows(
+        f'SELECT dev_id, name, handle, Field("$entry_id") FROM Scan({quote_str(DEV_STORE)})'
+    )
+    id_to_entry: dict[str, int] = {}
+    entry_to_dev: dict[int, Developer] = {}
+    for row in rows:
+        dev_id, name, handle, entry = row[0], row[1], row[2], row[3]
+        if isinstance(dev_id, str) and isinstance(entry, int):
+            dev = Developer(
+                dev_id=dev_id,
+                name=name if isinstance(name, str) else "",
+                handle=handle if isinstance(handle, str) else "",
+            )
+            id_to_entry[dev_id] = entry
+            entry_to_dev[entry] = dev
+    return id_to_entry, entry_to_dev
+
+
+def _adrs_from_developer(conn: Conn, dev_id: str, link_type: str) -> list[AdrMeta]:
+    """ADRs one ``link_type`` hop out of developer ``dev_id`` (fwd)."""
+    id_to_entry, _ = _dev_index(conn)
+    seed = id_to_entry.get(dev_id)
+    if seed is None:
+        return []
+    _, entry_to_meta = _entry_meta_index(conn)
+    rows = conn.query_rows(
+        'SELECT Field("$entry_id") '
+        f"FROM Scan({quote_str(DEV_STORE)}) "
+        f'WHERE Field("$entry_id") == {lit_int(seed)} '
+        f'| traverse(link: {quote_str(link_type)}, dir: "fwd", min: 1, max: 1)'
+    )
+    out = [entry_to_meta[r[0]] for r in rows if isinstance(r[0], int) and r[0] in entry_to_meta]
+    out.sort(key=lambda m: (m.repo, m.number))
+    return out
+
+
+def _developers_to_adr(conn: Conn, repo: str, number: int, link_type: str) -> list[Developer]:
+    """Developers one ``link_type`` hop into ADR ``(repo, number)`` (rev)."""
+    key_to_entry, _ = _entry_meta_index(conn)
+    seed = key_to_entry.get((repo, number))
+    if seed is None:
+        return []
+    _, entry_to_dev = _dev_index(conn)
+    rows = conn.query_rows(
+        'SELECT Field("$entry_id") '
+        f"FROM Scan({quote_str(SPINE_STORE)}) "
+        f'WHERE Field("$entry_id") == {lit_int(seed)} '
+        f'| traverse(link: {quote_str(link_type)}, dir: "rev", min: 1, max: 1)'
+    )
+    out = [entry_to_dev[r[0]] for r in rows if isinstance(r[0], int) and r[0] in entry_to_dev]
+    out.sort(key=lambda d: d.dev_id)
+    return out
+
+
+def authored_by(conn: Conn, dev_id: str) -> list[AdrMeta]:
+    """ADRs ``dev_id`` authored (ADR-0022). ``[]`` if the developer is absent."""
+    return _adrs_from_developer(conn, dev_id, AUTHORED_TYPE)
+
+
+def can_read(conn: Conn, dev_id: str) -> list[AdrMeta]:
+    """ADRs ``dev_id`` may read (ADR-0022; modeled, not enforced). ``[]`` if absent."""
+    return _adrs_from_developer(conn, dev_id, CAN_READ_TYPE)
+
+
+def authors_of(conn: Conn, repo: str, number: int) -> list[Developer]:
+    """Developers who authored ADR ``(repo, number)`` (ADR-0022). ``[]`` if absent."""
+    return _developers_to_adr(conn, repo, number, AUTHORED_TYPE)
+
+
+def readers_of(conn: Conn, repo: str, number: int) -> list[Developer]:
+    """Developers who may read ADR ``(repo, number)`` (ADR-0022; modeled). ``[]`` if absent."""
+    return _developers_to_adr(conn, repo, number, CAN_READ_TYPE)
