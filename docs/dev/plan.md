@@ -186,6 +186,11 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
   read-only, fail-closed, facade-only, no 8000-char body cap — the `manage_adr` read
   replacement an agent shells to. Built on `retrieve.py` (#6, closed). `tests/test_agent_cli.py`
   (5). Follow-ups keep #7 open: `search` (needs embedder) + `graph_query`, and an MCP wrapper.
+- **No-char-limit proven (DONE, 2026-12-31) — closes #8.** ADR-0017: `tests/test_large_body.py`
+  proves a body over the 8000-char cap and over 64 KB (overflow pages) round-trips byte-exact;
+  the configured ceiling (`BODY_MAX_BYTES` 1 MiB, ~130× the 8000-char `set_sections` cap) rejects
+  an over-large body fail-closed (engine `cdb_status -6`), never truncates; a one-byte-truncation
+  chaos lever proves the oracle is load-bearing. Full suite 126.
 - **Agent search + graph read store (DONE, 2026-12-31) — #7 cont.** ADR-0016: `_read_store`
   now builds the cross-reference graph (`ingest_links`) + vector lane (`ingest_vectors`),
   fixing `get`'s always-empty edges; adds `search --query/--k` (JSON nearest hits via
