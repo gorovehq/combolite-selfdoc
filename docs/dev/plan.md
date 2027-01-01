@@ -181,6 +181,14 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     are retired to stopgap (demoted, not deleted — deletion is a separate confirmed step).
     `memory-graph` untouched. Project-specific relaxation of `workflow-knowledge-base`.
     No code change; the previously-owed codebase-memory ADR mirror is moot. Full suite 110.
+- **Multi-rights slice 3 (DONE, 2027-01-01) — selfdoc#43.** Retrieve accessors for the
+  developers lane + authored/can_read edges (ADR-0022). `retrieve.py` gains `authored_by` /
+  `can_read` (ADRs one hop fwd out of a developer) and `authors_of` / `readers_of` (developers
+  one hop rev into an ADR), plus a `_dev_index` (dev_id↔entry↔`Developer`), reusing the engine
+  `traverse` operator and the spine index. `can_read` reports the recorded grants; access stays
+  **modeled, not enforced** (ADR-0022). `tests/test_rights.py` → 9 (accessor round-trip in both
+  directions with full `Developer` fidelity; absent developer/ADR → `[]`). Full suite 156;
+  ruff/mypy green; parity unaffected. Next: CLI verbs + MCP tools to consume (slice 4).
 - **Multi-rights slice 2 (DONE, 2027-01-01) — selfdoc#43.** Authored provenance population
   (ADR-0022 default #1, authored half). `parser.py` extracts an optional `## Authors` section
   (committed in the body, so it round-trips through the export, parity-gated, no new field) into

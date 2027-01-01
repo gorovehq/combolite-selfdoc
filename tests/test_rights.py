@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from combolite_selfdoc import facade, ingest
+from combolite_selfdoc import facade, ingest, retrieve
 from combolite_selfdoc.cmbql import lit_int, quote_str
 
 _ADR_DIR = Path(__file__).resolve().parents[1] / "docs" / "adr"
@@ -98,3 +98,31 @@ def test_grant_to_unknown_adr_rejected(conn: facade.Conn) -> None:
         ingest.link_can_read(
             conn, "alice", _REPO, missing, spine_store=spine_store, dev_store=dev_store
         )
+
+
+def test_accessors_round_trip(conn: facade.Conn) -> None:
+    """Slice-3 accessors read authorship + read-grants back in both directions."""
+    first, second = 1, 2
+    spine_store, dev_store = _seed(conn)
+    ingest.ingest_developer(conn, _ALICE)
+    ingest.ingest_developer(conn, _BOB)
+    ingest.link_authored(conn, "alice", _REPO, first, spine_store=spine_store, dev_store=dev_store)
+    ingest.link_authored(conn, "alice", _REPO, second, spine_store=spine_store, dev_store=dev_store)
+    ingest.link_authored(conn, "bob", _REPO, first, spine_store=spine_store, dev_store=dev_store)
+    ingest.link_can_read(conn, "alice", _REPO, second, spine_store=spine_store, dev_store=dev_store)
+    assert [m.number for m in retrieve.authored_by(conn, "alice")] == [first, second]
+    assert [m.number for m in retrieve.authored_by(conn, "bob")] == [first]
+    assert [m.number for m in retrieve.can_read(conn, "alice")] == [second]
+    # Reverse: who authored / may read an ADR (full Developer round-trips).
+    assert retrieve.authors_of(conn, _REPO, first) == [_ALICE, _BOB]
+    assert retrieve.readers_of(conn, _REPO, second) == [_ALICE]
+
+
+def test_accessors_absent_return_empty(conn: facade.Conn) -> None:
+    """An absent developer or ADR yields an empty list, not an error."""
+    missing = 9999
+    _seed(conn)
+    assert retrieve.authored_by(conn, "ghost") == []
+    assert retrieve.can_read(conn, "ghost") == []
+    assert retrieve.authors_of(conn, _REPO, missing) == []
+    assert retrieve.readers_of(conn, _REPO, missing) == []
