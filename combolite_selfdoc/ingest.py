@@ -311,6 +311,56 @@ def link_can_read(
     )
 
 
+def ingest_authorship(
+    conn: Conn,
+    records: list[AdrRecord],
+    *,
+    spine_store: int,
+    dev_store: int,
+) -> int:
+    """Populate developers + ``authored`` edges from the records' ``## Authors`` (ADR-0022 slice 2).
+
+    The authored provenance source: each record's :attr:`AdrRecord.authors` (handles
+    from its committed ``## Authors`` section). Creates a ``developers`` row for each
+    distinct, not-yet-present author (``dev_id`` = handle), then writes one
+    ``authored`` edge per (author, ADR) -- many-to-many. Call after
+    :func:`ingest_dir` and :func:`ensure_dev_schema`. Idempotent developer creation
+    (skips handles already in the table). Returns the number of edges written.
+
+    Git-derived authorship for records with no ``## Authors`` section is a later
+    slice (non-hermetic; a privacy decision on name/handle mapping); this populates
+    only the authored source of truth.
+    """
+    existing = set(_dev_entry_map(conn))
+    new_devs: list[str] = []
+    for rec in records:
+        for handle in rec.authors:
+            if handle not in existing and handle not in new_devs:
+                new_devs.append(handle)
+    for handle in new_devs:
+        ingest_developer(conn, Developer(dev_id=handle, handle=handle))
+
+    dev_entries = _dev_entry_map(conn)
+    adr_entries = _spine_entry_map(conn)
+    type_id = conn.ensure_link_type(AUTHORED_TYPE)
+    written = 0
+    for rec in records:
+        dst = adr_entries.get((rec.repo, rec.number))
+        if dst is None:  # pragma: no cover - a record is always in the store
+            continue
+        for handle in rec.authors:
+            src = dev_entries.get(handle)
+            if src is None:  # pragma: no cover - just inserted above
+                raise GrantError(f"unknown developer {handle!r}")
+            conn.exec(
+                f"LINK {lit_int(type_id)} "
+                f"FROM {lit_int(dev_store)}:{lit_int(src)} "
+                f"TO {lit_int(spine_store)}:{lit_int(dst)};"
+            )
+            written += 1
+    return written
+
+
 # ---- Vector model (ADR-0002 §4 / ADR-0008 S4a): semantic ADR search. ----
 VEC_STORE = "adr_vectors"
 # vec_insert through the facade cannot carry provenance (the CMBQL grammar takes
