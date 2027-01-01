@@ -186,6 +186,10 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
   read-only, fail-closed, facade-only, no 8000-char body cap — the `manage_adr` read
   replacement an agent shells to. Built on `retrieve.py` (#6, closed). `tests/test_agent_cli.py`
   (5). Follow-ups keep #7 open: `search` (needs embedder) + `graph_query`, and an MCP wrapper.
+- **graph_query traversal (DONE, 2026-12-31) — #38 half.** ADR-0019: `retrieve.neighborhood`
+  (BFS over supersedes/references, both directions, to depth; directed `GraphEdge`), exposed as
+  CLI `graph --number/--depth` + MCP tool `adr_graph` (JSON nodes+edges, fail-closed). MCP now 5
+  tools. Full suite 138. #38 remainder: real keyed `Embedder` for semantic search.
 - **MCP server (DONE, 2026-12-31) — satisfies #7.** ADR-0018: `combolite_selfdoc/mcp_server.py`
   exposes the read surface as MCP tools (`adr_get`/`adr_list`/`adr_outline`/`adr_search`) via the
   `mcp` 2.4.1 SDK — combolite as the `manage_adr` replacement, no 8000-char cap. Pure tool data

@@ -16,6 +16,8 @@ the persisted authored store (facade-only, no 8000-char body cap):
 - ``get`` — one ADR's metadata + full body + supersedes/references edges.
 - ``list`` — every ADR's metadata (no body), ordered.
 - ``outline`` — one ADR's heading outline (level + text + line).
+- ``search`` — the nearest ADRs to a query.
+- ``graph`` — one ADR's cross-reference neighborhood (nodes + directed edges) to a depth.
 
 Run as ``python -m combolite_selfdoc <command>``. The engine library is resolved by
 :class:`facade.Conn` (``$COMBOLITE_LIB`` or the umbrella build).
@@ -260,6 +262,44 @@ def cmd_outline(adr_dir: str | Path, repo: str, number: int, export: str | Path 
     return 0
 
 
+def _graph_json(
+    adr_dir: str | Path, repo: str, number: int, depth: int, export: str | Path | None
+) -> dict[str, object] | None:
+    """Build the neighborhood JSON for ADR ``number``, or None if it is absent."""
+    with _read_store(adr_dir, repo, export) as conn:
+        nodes, edges = retrieve.neighborhood(conn, repo, number, depth)
+        if not nodes:
+            return None
+        return {
+            "nodes": [_meta_dict(m) for m in nodes],
+            "edges": [{"from": e.src, "to": e.dst, "type": e.link_type} for e in edges],
+        }
+
+
+def cmd_graph(
+    adr_dir: str | Path, repo: str, number: int, depth: int, export: str | Path | None
+) -> int:
+    """Print ADR ``number``'s cross-reference neighborhood as JSON; return 1 if absent.
+
+    :param adr_dir: the committed ADR directory (fallback source).
+    :param repo: the repository label.
+    :param number: the ADR to start from.
+    :param depth: the maximum hops to traverse (>= 1).
+    :param export: an explicit NDJSON export path, or None.
+    :returns: a process exit code (0 found, 1 not found or bad depth).
+    """
+    try:
+        graph = _graph_json(adr_dir, repo, number, depth, export)
+    except (AdrParseError, BindingError, OSError, ValueError) as exc:
+        print(f"graph failed: {exc}", file=sys.stderr)
+        return 1
+    if graph is None:
+        print(f"ADR not found: {repo} #{number}", file=sys.stderr)
+        return 1
+    print(json.dumps(graph, ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_search(
     adr_dir: str | Path, repo: str, query: str, k: int, export: str | Path | None
 ) -> int:
@@ -323,6 +363,10 @@ def main(argv: list[str] | None = None) -> int:
     sch.add_argument("--query", required=True, help="free-text query")
     sch.add_argument("--k", type=int, default=5, help="number of hits (>= 1)")
     sch.add_argument("--from-export", default=None, help="NDJSON authored export to read from")
+    grf = sub.add_parser("graph", help="print an ADR's cross-reference neighborhood as JSON")
+    grf.add_argument("--number", type=int, required=True, help="ADR number")
+    grf.add_argument("--depth", type=int, default=1, help="max hops to traverse (>= 1)")
+    grf.add_argument("--from-export", default=None, help="NDJSON authored export to read from")
 
     args = parser.parse_args(argv)
     dispatch: dict[str, Callable[[], int]] = {
@@ -333,5 +377,8 @@ def main(argv: list[str] | None = None) -> int:
         "list": lambda: cmd_list(args.adr_dir, args.repo, args.from_export),
         "outline": lambda: cmd_outline(args.adr_dir, args.repo, args.number, args.from_export),
         "search": lambda: cmd_search(args.adr_dir, args.repo, args.query, args.k, args.from_export),
+        "graph": lambda: cmd_graph(
+            args.adr_dir, args.repo, args.number, args.depth, args.from_export
+        ),
     }
     return dispatch[args.command]()

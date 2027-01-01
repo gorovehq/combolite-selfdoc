@@ -17,7 +17,7 @@ pytest.importorskip("mcp")
 from combolite_selfdoc import ingest, mcp_server, parser  # noqa: E402
 
 _ADR_DIR = Path(__file__).resolve().parent.parent / "docs" / "adr"
-_EXPECTED_TOOLS = {"adr_get", "adr_list", "adr_outline", "adr_search"}
+_EXPECTED_TOOLS = {"adr_get", "adr_list", "adr_outline", "adr_search", "adr_graph"}
 
 
 def _committed_count() -> int:
@@ -65,6 +65,23 @@ def test_search_returns_own_adr_first() -> None:
     number = 13
     hits = mcp_server.search_adrs(_embed_query("0013-retire-external-mirrors.md"), k=3)
     assert hits[0]["number"] == number
+
+
+def test_graph_adr_returns_neighborhood() -> None:
+    """``graph_adr`` returns nodes + directed edges for an ADR."""
+    number = 13
+    graph = mcp_server.graph_adr(number, 1)
+    nodes = graph["nodes"]
+    edges = graph["edges"]
+    assert isinstance(nodes, list) and isinstance(edges, list)
+    assert number in {n["number"] for n in nodes}
+    assert any(e["from"] == number for e in edges)
+
+
+def test_graph_adr_missing_raises() -> None:
+    """A missing ADR graph raises ValueError (fail-closed)."""
+    with pytest.raises(ValueError, match="not found"):
+        mcp_server.graph_adr(99999, 1)
 
 
 def test_build_server_registers_the_read_tools() -> None:
