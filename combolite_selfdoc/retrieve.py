@@ -209,6 +209,64 @@ def get_references(conn: Conn, repo: str, number: int) -> list[AdrMeta]:
 
 
 @dataclass(frozen=True)
+class GraphEdge:
+    """A directed cross-reference edge ``src -> dst`` of a given ``link_type``."""
+
+    src: int
+    dst: int
+    link_type: str
+
+
+def neighborhood(
+    conn: Conn, repo: str, number: int, depth: int = 1
+) -> tuple[list[AdrMeta], list[GraphEdge]]:
+    """Return the ADRs reachable from ``(repo, number)`` within ``depth`` hops + their edges.
+
+    Breadth-first over the ``supersedes`` and ``references`` graph, following edges in both
+    directions (so both "what this supersedes" and "what supersedes this" are reached). Each
+    :class:`GraphEdge` records the true direction (``src -> dst``). Nodes and edges are
+    de-duplicated and deterministically ordered. Returns ``([], [])`` if the ADR is absent.
+
+    :param conn: an open connection.
+    :param repo: the repository label.
+    :param number: the ADR to start from.
+    :param depth: the maximum number of hops (>= 1).
+    :returns: ``(nodes, edges)`` — reachable ADR metadata and the directed edges between them.
+    :raises ValueError: if ``depth`` is not positive.
+    """
+    if depth < 1:
+        raise ValueError("depth must be at least 1")
+    seed = get_meta(conn, repo, number)
+    if seed is None:
+        return ([], [])
+    metas: dict[int, AdrMeta] = {number: seed}
+    edges: set[GraphEdge] = set()
+    frontier = {number}
+    seen = {number}
+    for _ in range(depth):
+        nxt: set[int] = set()
+        for num in frontier:
+            for link_type in (SUPERSEDES_TYPE, REFERENCES_TYPE):
+                for m in get_links(conn, repo, num, link_type, "fwd"):
+                    edges.add(GraphEdge(num, m.number, link_type))
+                    metas[m.number] = m
+                    if m.number not in seen:
+                        nxt.add(m.number)
+                for m in get_links(conn, repo, num, link_type, "rev"):
+                    edges.add(GraphEdge(m.number, num, link_type))
+                    metas[m.number] = m
+                    if m.number not in seen:
+                        nxt.add(m.number)
+        seen |= nxt
+        frontier = nxt
+        if not frontier:
+            break
+    nodes = sorted(metas.values(), key=lambda x: (x.repo, x.number))
+    ordered = sorted(edges, key=lambda e: (e.src, e.dst, e.link_type))
+    return (nodes, ordered)
+
+
+@dataclass(frozen=True)
 class SearchHit:
     """One semantic-search result: an ADR and its distance to the query."""
 

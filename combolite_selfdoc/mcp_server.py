@@ -6,9 +6,9 @@ the in-repo authored store authoritative; this wraps the proven read verbs
 of codebase-memory's `manage_adr` (whose 8000-char document cap ADR-0017 showed combolite
 does not have). Read-only, facade-only (ADR-0003), fail-closed.
 
-Tools: ``adr_get`` / ``adr_list`` / ``adr_outline`` / ``adr_search``. The data functions are
-pure (return JSON-able values) so they unit-test without a live transport; :func:`build_server`
-registers them and :func:`main` runs a stdio server.
+Tools: ``adr_get`` / ``adr_list`` / ``adr_outline`` / ``adr_search`` / ``adr_graph``. The data
+functions are pure (return JSON-able values) so they unit-test without a live transport;
+:func:`build_server` registers them and :func:`main` runs a stdio server.
 
 Requires the optional ``mcp`` extra (``pip install -e '.[mcp]'``); the young ``mcp`` SDK is
 pinned and kept out of the core/dev dependency set.
@@ -80,6 +80,24 @@ def outline_adr(number: int) -> list[dict[str, object]]:
     ]
 
 
+def graph_adr(number: int, depth: int = 1) -> dict[str, object]:
+    """Return ADR ``number``'s cross-reference neighborhood within ``depth`` hops.
+
+    :param number: the ADR to start from.
+    :param depth: the maximum hops to traverse (>= 1).
+    :returns: ``{"nodes": [...], "edges": [{"from", "to", "type"}, ...]}``.
+    :raises ValueError: if no such ADR exists, or ``depth`` is not positive (fail-closed).
+    """
+    with _read_store(_ADR_DIR, _REPO, _EXPORT) as conn:
+        nodes, edges = retrieve.neighborhood(conn, _REPO, number, depth)
+        if not nodes:
+            raise ValueError(f"ADR not found: {_REPO} #{number}")
+        return {
+            "nodes": [_meta_dict(m) for m in nodes],
+            "edges": [{"from": e.src, "to": e.dst, "type": e.link_type} for e in edges],
+        }
+
+
 def search_adrs(query: str, k: int = 5) -> list[dict[str, object]]:
     """Return the ``k`` ADRs nearest to ``query`` (number/title/slug/score).
 
@@ -114,6 +132,7 @@ def build_server() -> MCPServer:
     server.tool(name="adr_list", description="Every ADR's metadata (no body).")(list_adrs)
     server.tool(name="adr_outline", description="One ADR's heading outline.")(outline_adr)
     server.tool(name="adr_search", description="Nearest ADRs to a query.")(search_adrs)
+    server.tool(name="adr_graph", description="An ADR's cross-reference neighborhood.")(graph_adr)
     return server
 
 

@@ -53,6 +53,7 @@ python -m combolite_selfdoc list                 # all ADRs' metadata (JSON arra
 python -m combolite_selfdoc get --number 13      # one ADR: metadata + full body + edges
 python -m combolite_selfdoc outline --number 13  # heading tree (level/text/line)
 python -m combolite_selfdoc search --query "..." --k 5  # nearest ADRs (number/title/slug/score)
+python -m combolite_selfdoc graph --number 13 --depth 2  # cross-reference neighborhood (nodes + edges)
 ```
 
 `get` includes the ADR's `supersedes`/`superseded_by`/`references` edges; `search` uses a
@@ -66,7 +67,7 @@ calls instead of `manage_adr` (no 8000-char cap). Install the extra and run it:
 
 ```sh
 pip install -e '.[mcp]'
-combolite-selfdoc-mcp          # stdio MCP server; tools: adr_get / adr_list / adr_outline / adr_search
+combolite-selfdoc-mcp          # stdio MCP server; tools: adr_get / adr_list / adr_outline / adr_search / adr_graph
 ```
 
 Point an MCP-speaking agent (or the `workflow-knowledge-base` rule) at it. Read-only,

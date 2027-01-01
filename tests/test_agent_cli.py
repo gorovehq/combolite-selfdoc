@@ -100,3 +100,37 @@ def test_search_bad_k_fails_closed(capsys: pytest.CaptureFixture[str]) -> None:
     """A non-positive ``--k`` exits non-zero and writes nothing to stdout."""
     assert cli.main(["search", "--query", "x", "--k", "0"]) == 1
     assert capsys.readouterr().out == ""
+
+
+def test_graph_returns_directed_neighborhood(capsys: pytest.CaptureFixture[str]) -> None:
+    """``graph`` returns the ADR's neighbors and directed edges (both directions)."""
+    number = 13
+    assert cli.main(["graph", "--number", str(number), "--depth", "1"]) == 0
+    graph = json.loads(capsys.readouterr().out)
+    nodes = {n["number"] for n in graph["nodes"]}
+    assert number in nodes
+    assert {1, 10, 11, 12} <= nodes  # outgoing references
+    edges = {(e["from"], e["to"], e["type"]) for e in graph["edges"]}
+    assert (number, 1, "references") in edges  # outgoing
+    assert any(e["to"] == number for e in graph["edges"])  # incoming too
+
+
+def test_graph_depth_expands(capsys: pytest.CaptureFixture[str]) -> None:
+    """A deeper traversal reaches at least as many nodes."""
+    assert cli.main(["graph", "--number", "13", "--depth", "1"]) == 0
+    d1 = len(json.loads(capsys.readouterr().out)["nodes"])
+    assert cli.main(["graph", "--number", "13", "--depth", "2"]) == 0
+    d2 = len(json.loads(capsys.readouterr().out)["nodes"])
+    assert d2 >= d1
+
+
+def test_graph_missing_fails_closed(capsys: pytest.CaptureFixture[str]) -> None:
+    """A missing ADR graph exits non-zero with empty stdout."""
+    assert cli.main(["graph", "--number", "99999"]) == 1
+    assert capsys.readouterr().out == ""
+
+
+def test_graph_bad_depth_fails_closed(capsys: pytest.CaptureFixture[str]) -> None:
+    """A non-positive ``--depth`` exits non-zero with empty stdout."""
+    assert cli.main(["graph", "--number", "13", "--depth", "0"]) == 1
+    assert capsys.readouterr().out == ""
