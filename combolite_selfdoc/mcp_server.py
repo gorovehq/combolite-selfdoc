@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from . import retrieve
+from . import embed, retrieve
 from .cli import (
     _DEFAULT_ADR_DIR,
     _DEFAULT_EXPORT,
@@ -107,7 +107,7 @@ def search_adrs(query: str, k: int = 5) -> list[dict[str, object]]:
     :raises ValueError: if ``k`` is not positive (fail-closed).
     """
     with _read_store(_ADR_DIR, _REPO, _EXPORT) as conn:
-        hits = retrieve.semantic_search(conn, query, k=k)
+        hits = retrieve.semantic_search(conn, query, k=k, embedder=embed.from_env())
         return [
             {"number": h.adr.number, "title": h.adr.title, "slug": h.adr.slug, "score": h.score}
             for h in hits

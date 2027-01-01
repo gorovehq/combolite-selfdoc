@@ -186,6 +186,12 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
   read-only, fail-closed, facade-only, no 8000-char body cap — the `manage_adr` read
   replacement an agent shells to. Built on `retrieve.py` (#6, closed). `tests/test_agent_cli.py`
   (5). Follow-ups keep #7 open: `search` (needs embedder) + `graph_query`, and an MCP wrapper.
+- **Keyed API embedder (DONE, 2026-12-31) — closes #38.** ADR-0020: `embed.ApiEmbedder`
+  (OpenAI-compatible endpoint, injectable stdlib-urllib transport, unit-normalized, fail-closed)
+  + `embed.from_env()` selector (`SELFDOC_EMBEDDER=api` with `_ENDPOINT/_MODEL/_DIMS/_API_KEY`
+  from the secret store, never committed; stub otherwise). `_read_store` + `search` both use
+  `from_env()` so query/stored vectors share the model. Stub stays the hermetic default.
+  `tests/test_embed_api.py` (6, injected transport). Full suite 144. No new runtime dep.
 - **graph_query traversal (DONE, 2026-12-31) — #38 half.** ADR-0019: `retrieve.neighborhood`
   (BFS over supersedes/references, both directions, to depth; directed `GraphEdge`), exposed as
   CLI `graph --number/--depth` + MCP tool `adr_graph` (JSON nodes+edges, fail-closed). MCP now 5
