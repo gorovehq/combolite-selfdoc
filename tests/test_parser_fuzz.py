@@ -88,3 +88,45 @@ def test_adr_word_references_are_collected(targets: list[int]) -> None:
     expected = sorted({t for t in targets if t != self_number})
     found = sorted(set(rec.supersedes) | set(rec.references))
     assert found == expected
+
+
+# ---- can_read_target grant source (ADR-0028): same fail-closed contract ----
+
+from combolite_selfdoc.rights_source import (  # noqa: E402
+    TARGET_KINDS,
+    RightsSourceError,
+    TargetGrant,
+    parse_target_grants,
+)
+
+
+@settings(derandomize=True, max_examples=300)
+@given(st.text())
+def test_target_grants_arbitrary_text_is_fail_closed(text: str) -> None:
+    """Arbitrary grant-source text: a well-formed TargetGrant list, or RightsSourceError."""
+    try:
+        grants = parse_target_grants(text)
+    except RightsSourceError:
+        return  # the one allowed failure mode
+    seen: set[str] = set()
+    for g in grants:
+        assert isinstance(g, TargetGrant)
+        assert g.kind in TARGET_KINDS
+        assert isinstance(g.name, str) and g.name != ""
+        assert list(g.readers) == list(dict.fromkeys(g.readers))  # deduped, order-preserving
+        tid = f"{g.kind}:{g.name}"
+        assert tid not in seen  # targets are unique
+        seen.add(tid)
+
+
+@settings(derandomize=True, max_examples=200)
+@given(st.text())
+def test_target_grants_is_deterministic(text: str) -> None:
+    """Parsing the same grant-source text twice yields the same outcome."""
+    def outcome() -> tuple[str, object]:
+        try:
+            return ("ok", parse_target_grants(text))
+        except RightsSourceError:
+            return ("raised", None)
+
+    assert outcome() == outcome()

@@ -39,7 +39,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import embed, generator, ingest, retrieve
+from . import embed, generator, ingest, retrieve, rights_source
 from . import export as export_mod
 from .facade import BindingError, Conn
 from .ingest import BODY_MAX_BYTES
@@ -219,9 +219,19 @@ def _read_store(adr_dir: str | Path, repo: str, export: str | Path | None) -> It
             # source the can-read / readers verbs read back.
             ingest.ingest_grants(conn, records, spine_store=spine, dev_store=dev_store)
             # Rights-targets lane (ADR-0022 slice 5 / ADR-0024): create the registry + edge
-            # type so the target read verbs can scan. can_read_target grants have no markdown
-            # source yet, so readable-targets / target-readers read back empty until one lands.
-            ingest.ensure_rights_targets_schema(conn)
+            # type so the target read verbs can scan.
+            target_store = ingest.ensure_rights_targets_schema(conn)
+            # can_read_target grant source (ADR-0028): the committed docs/rights/targets.md
+            # (sibling of the ADR dir). Hermetic committed markdown, applied when present, so
+            # readable-targets / target-readers read back the real grants; absent -> empty.
+            rights_path = Path(adr_dir).parent / "rights" / "targets.md"
+            if rights_path.is_file():
+                ingest.ingest_target_grants(
+                    conn,
+                    rights_source.read_target_grants(rights_path),
+                    dev_store=dev_store,
+                    target_store=target_store,
+                )
             # Opt-in git-authorship fallback (ADR-0026): derive authors from git history for
             # ADRs with no ## Authors. OFF by default (hermetic, no identity surfaced); when on,
             # the curated ## Authors still wins per-record (ingest_git_authorship skips them).
