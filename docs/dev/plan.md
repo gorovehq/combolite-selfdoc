@@ -181,6 +181,15 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     are retired to stopgap (demoted, not deleted — deletion is a separate confirmed step).
     `memory-graph` untouched. Project-specific relaxation of `workflow-knowledge-base`.
     No code change; the previously-owed codebase-memory ADR mirror is moot. Full suite 110.
+- **jev-funnel enrollment (DONE, 2027-01-01) — ADR-0023.** Closes the dogfood hole: the repo
+  was warn-only (unenrolled), so nothing blocked a commit that regressed the gates. Added
+  `.jev-funnel.toml` (`enrolled=true`; `require_adr=true`, `require_changelog=false` — no
+  CHANGELOG here) + a real `scripts/check.sh`: `check` = ruff → mypy --strict → full pytest
+  (incl. the round-trip **parity** dogfood gate); `--chaos` = parser property-fuzz + parity
+  drift/missing + large-body truncation levers (guards proven to go red). Now gated fail-closed
+  by the git-hook floor **and** the Claude Code adapter (agent `--no-verify` refused). Owed
+  (tracked, not faked): coverage-threshold / secret-scan / SCA tools absent in-env. Verified:
+  `check.sh` green (ruff + mypy 13 files + 167 tests), `check.sh --chaos` green.
 - **Multi-rights slice 5 (DONE, 2027-01-01) — selfdoc#43.** `can_read` to a non-ADR target
   (repo / enclave), ADR-0022. `ingest.py`: a `rights_targets` registry (`target_id` = `kind:name`,
   `kind` ∈ {repo, enclave}) — each row a node — plus a **distinct** `can_read_target` edge type
