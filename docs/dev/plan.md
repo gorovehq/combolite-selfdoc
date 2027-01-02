@@ -181,6 +181,19 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     are retired to stopgap (demoted, not deleted — deletion is a separate confirmed step).
     `memory-graph` untouched. Project-specific relaxation of `workflow-knowledge-base`.
     No code change; the previously-owed codebase-memory ADR mirror is moot. Full suite 110.
+- **Multi-rights slice 5 (DONE, 2027-01-01) — selfdoc#43.** `can_read` to a non-ADR target
+  (repo / enclave), ADR-0022. `ingest.py`: a `rights_targets` registry (`target_id` = `kind:name`,
+  `kind` ∈ {repo, enclave}) — each row a node — plus a **distinct** `can_read_target` edge type
+  (keeps these edges single-target-store, so a reader never confuses a target entry with an ADR
+  spine entry), via `ensure_rights_targets_schema` / `ingest_target` / `link_can_read_target`.
+  `retrieve.py`: `RightsTarget` + `readable_targets(dev_id)` / `target_readers(kind, name)`.
+  Access stays **modeled, not enforced** (an `enclave:embargo` grant records intent; the enclave's
+  KEK boundary is what gates decryption). Fail-closed: bad kind / unknown developer / unknown
+  target → `GrantError`. `tests/test_rights.py` → 12, incl. the **cross-store non-bleed proof**
+  (an ADR `can_read` and a `can_read_target` on the same developer stay in separate lanes). Full
+  suite 167; ruff/mypy green; parity unaffected. **Data layer only** — CLI verbs + MCP tools for
+  targets are an optional follow-up; git-derived authorship fallback (slice 2b) also remains. #43
+  stays open for those.
 - **Multi-rights slice 4 (DONE, 2027-01-01) — selfdoc#43.** CLI verbs + MCP tools consume the
   slice-3 accessors (ADR-0022). `cli.py`: `authored-by` / `can-read` (by `--dev`) and `authors`
   / `readers` (by `--number`), JSON, fail-closed; `_read_store` now also builds the developers

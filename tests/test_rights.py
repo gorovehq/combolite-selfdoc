@@ -126,3 +126,72 @@ def test_accessors_absent_return_empty(conn: facade.Conn) -> None:
     assert retrieve.can_read(conn, "ghost") == []
     assert retrieve.authors_of(conn, _REPO, missing) == []
     assert retrieve.readers_of(conn, _REPO, missing) == []
+
+
+# --- Slice 5: can_read to non-ADR targets (repo / enclave) ------------------
+def _seed_targets(conn: facade.Conn) -> tuple[int, int, int]:
+    """Seed the corpus, developers, and the rights-targets lane; return store ids."""
+    spine_store, dev_store = _seed(conn)
+    ingest.ingest_developer(conn, _ALICE)
+    ingest.ingest_developer(conn, _BOB)
+    target_store = ingest.ensure_rights_targets_schema(conn)
+    ingest.ingest_target(conn, "repo", "selfdoc")
+    ingest.ingest_target(conn, "enclave", "embargo")
+    return spine_store, dev_store, target_store
+
+
+def test_can_read_target_round_trip(conn: facade.Conn) -> None:
+    """A developer's repo / enclave read grants round-trip in both directions."""
+    _, dev_store, target_store = _seed_targets(conn)
+    ingest.link_can_read_target(
+        conn, "alice", "repo", "selfdoc", dev_store=dev_store, target_store=target_store
+    )
+    ingest.link_can_read_target(
+        conn, "bob", "enclave", "embargo", dev_store=dev_store, target_store=target_store
+    )
+    assert retrieve.readable_targets(conn, "alice") == [
+        retrieve.RightsTarget("repo:selfdoc", "repo", "selfdoc")
+    ]
+    assert [d.dev_id for d in retrieve.target_readers(conn, "repo", "selfdoc")] == ["alice"]
+    assert [d.dev_id for d in retrieve.target_readers(conn, "enclave", "embargo")] == ["bob"]
+
+
+def test_can_read_target_does_not_bleed_into_adr_can_read(conn: facade.Conn) -> None:
+    """The ADR and non-ADR read lanes stay separate (distinct edge types)."""
+    first = 1
+    spine_store, dev_store, target_store = _seed_targets(conn)
+    ingest.link_can_read(conn, "alice", _REPO, first, spine_store=spine_store, dev_store=dev_store)
+    ingest.link_can_read_target(
+        conn, "alice", "repo", "selfdoc", dev_store=dev_store, target_store=target_store
+    )
+    assert [m.number for m in retrieve.can_read(conn, "alice")] == [first]  # ADR only
+    assert [t.target_id for t in retrieve.readable_targets(conn, "alice")] == ["repo:selfdoc"]
+
+
+def test_ingest_target_bad_kind_rejected(conn: facade.Conn) -> None:
+    """Fail-closed: a target kind outside TARGET_KINDS raises GrantError."""
+    _seed(conn)
+    ingest.ensure_rights_targets_schema(conn)
+    with pytest.raises(ingest.GrantError):
+        ingest.ingest_target(conn, "org", "acme")
+
+
+def test_link_can_read_target_unknown_rejected(conn: facade.Conn) -> None:
+    """Fail-closed: a grant to an unknown developer or target raises GrantError."""
+    _, dev_store, target_store = _seed_targets(conn)
+    with pytest.raises(ingest.GrantError):
+        ingest.link_can_read_target(
+            conn, "ghost", "repo", "selfdoc", dev_store=dev_store, target_store=target_store
+        )
+    with pytest.raises(ingest.GrantError):
+        ingest.link_can_read_target(
+            conn, "alice", "repo", "nope", dev_store=dev_store, target_store=target_store
+        )
+
+
+def test_readable_targets_absent_return_empty(conn: facade.Conn) -> None:
+    """An absent developer or target yields an empty list, not an error."""
+    _seed(conn)
+    ingest.ensure_rights_targets_schema(conn)
+    assert retrieve.readable_targets(conn, "ghost") == []
+    assert retrieve.target_readers(conn, "repo", "nope") == []
