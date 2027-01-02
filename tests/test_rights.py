@@ -476,3 +476,36 @@ def test_target_verbs_empty_without_grant_source(
                    "--from-export", absent])
     assert rc == 0
     assert json.loads(capsys.readouterr().out) == []
+
+
+# ---- Committed grant-data seed (ADR-0029, #57) ----
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_RIGHTS_DIR = _REPO_ROOT / "docs" / "rights"
+
+
+def test_committed_targets_source_parses() -> None:
+    """The committed docs/rights/targets.md is well-formed: 8 repo grants, each to 0xb007ab1e."""
+    grants = rights_source.read_target_grants(_RIGHTS_DIR / "targets.md")
+    assert len(grants) == len(set(g.name for g in grants))  # no duplicate targets
+    assert all(g.kind == "repo" for g in grants)
+    assert all("0xb007ab1e" in g.readers for g in grants)
+    names = {g.name for g in grants}
+    assert {"db-combolite", "combolite-core", "combolite-selfdoc"} <= names
+
+
+def test_committed_author_map_loads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The committed docs/rights/authors.map.json loads to the git-noreply -> handle mapping."""
+    monkeypatch.setenv("SELFDOC_AUTHOR_MAP", str(_RIGHTS_DIR / "authors.map.json"))
+    mapping = cli._load_author_map()
+    assert mapping == {"134006168+0xb007ab1e@users.noreply.github.com": "0xb007ab1e"}
+
+
+def test_committed_targets_ingest_round_trip(conn: facade.Conn) -> None:
+    """Ingesting the committed targets source grants 0xb007ab1e can_read_target on every repo."""
+    dev = ingest.ensure_dev_schema(conn)
+    tstore = ingest.ensure_rights_targets_schema(conn)
+    grants = rights_source.read_target_grants(_RIGHTS_DIR / "targets.md")
+    ingest.ingest_target_grants(conn, grants, dev_store=dev, target_store=tstore)
+    readable = {t.name for t in retrieve.readable_targets(conn, "0xb007ab1e")}
+    assert readable == {g.name for g in grants}

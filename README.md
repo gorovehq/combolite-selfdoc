@@ -60,6 +60,8 @@ python -m combolite_selfdoc authored-by --dev alice      # ADRs a developer auth
 python -m combolite_selfdoc authors --number 13          # developers who authored an ADR (JSON)
 python -m combolite_selfdoc can-read --dev alice         # ADRs a developer may read (modeled)
 python -m combolite_selfdoc readers --number 13          # developers who may read an ADR (modeled)
+python -m combolite_selfdoc readable-targets --dev alice # repo/enclave targets a developer may read
+python -m combolite_selfdoc target-readers --kind repo --name combolite-core  # who may read a target
 ```
 
 `get` includes the ADR's `supersedes`/`superseded_by`/`references` edges. A missing ADR exits
@@ -69,6 +71,18 @@ The `authored-by` / `authors` / `can-read` / `readers` verbs (ADR-0022) read the
 lane: authorship comes from each ADR's optional `## Authors` section (a comma/newline list of
 developer handles). Access (`can-read`/`readers`) is **modeled, not enforced** — the verbs
 report recorded grants; enforcement is a consumer's job.
+
+**Committed grant data (ADR-0029).** `can_read_target` grants live in `docs/rights/targets.md`
+(`## <kind>:<name>` headings + `Readers:` lines; ADR-0028), read automatically, so
+`readable-targets` / `target-readers` return the seeded grants. Authorship is **git-derived**
+(git is the record; the sole first-party author is `0xb007ab1e`) via the opt-in fallback —
+`docs/rights/authors.map.json` maps the git email to the handle, and reads surface it only when
+enabled (ADR-0026 keeps the default hermetic):
+
+```sh
+SELFDOC_GIT_AUTHORSHIP=1 SELFDOC_AUTHOR_MAP=docs/rights/authors.map.json \
+  python -m combolite_selfdoc authored-by --dev 0xb007ab1e   # all ADRs (git-derived)
+```
 
 `search` uses a deterministic **offline stub** embedder by default (lane-proof, not semantic).
 For real semantic search, point it at an OpenAI-compatible embeddings endpoint via the

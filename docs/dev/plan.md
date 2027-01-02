@@ -181,6 +181,15 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     are retired to stopgap (demoted, not deleted — deletion is a separate confirmed step).
     `memory-graph` untouched. Project-specific relaxation of `workflow-knowledge-base`.
     No code change; the previously-owed codebase-memory ADR mirror is moot. Full suite 110.
+- **Seed committed grant data (DONE, 2027-01-02) — selfdoc#57, ADR-0029.** Closes #43's data
+  follow-up. Authorship = git-derived (git is the record; sole author `0xb007ab1e`): committed
+  `docs/rights/authors.map.json` (noreply email → handle), surfaced via the ADR-0026 opt-in
+  (`SELFDOC_GIT_AUTHORSHIP=1 SELFDOC_AUTHOR_MAP=…`) — no `## Authors` edits, default stays hermetic.
+  Read grants = committed `docs/rights/targets.md` granting `0xb007ab1e` `can_read_target` on the 8
+  first-party repos (read automatically). No `enclave:` targets (examples only) / no `## Readers`
+  (no real restriction on a solo repo) — nothing fabricated. `test_rights.py` +3 guard the committed
+  seed (targets parse → 8 repo grants, author_map loads, ingest round-trip). README + export updated.
+  Full suite 205; ruff/mypy green. Enforcement still an explicit non-goal.
 - **can_read_target grant source (DONE, 2027-01-01) — selfdoc#43, ADR-0028.** A committed
   `docs/rights/targets.md` is the source for `can_read_target` (repo/enclave) grants: `## kind:name`
   sections + `Readers:` lines. New `rights_source.py` (`parse_target_grants` → `TargetGrant`,
