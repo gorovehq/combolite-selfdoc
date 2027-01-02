@@ -181,6 +181,17 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     are retired to stopgap (demoted, not deleted — deletion is a separate confirmed step).
     `memory-graph` untouched. Project-specific relaxation of `workflow-knowledge-base`.
     No code change; the previously-owed codebase-memory ADR mirror is moot. Full suite 110.
+- **can_read grant source (DONE, 2027-01-01) — selfdoc#43, ADR-0027.** A committed `## Readers`
+  ADR section is the source for `can_read` grants (developer handles who may read the ADR),
+  mirroring `## Authors`. Parser: `_READERS_SECTION` + `AdrRecord.readers` via the shared
+  `_parse_handle_section` (fuzz-covered, fail-closed). Ingest: `ingest.ingest_grants` →
+  `developers` rows + `can_read` edges (reader-only handles become developers; many-to-many).
+  `_read_store` applies it **unconditionally** (hermetic committed markdown, unlike the opt-in git
+  fallback), so `can-read`/`readers` + `adr_can_read`/`adr_readers` read back real grants. Export
+  re-parses markdown → `readers` survives parity, no schema change. Modeled, not enforced.
+  `tests/test_rights.py` +5, `tests/test_agent_cli.py` +1. Full suite 191; ruff/mypy green.
+  Remaining #43: the `can_read_target` (repo/enclave) grant source (not ADR-scoped → a separate
+  committed source).
 - **Git-authorship read wiring (DONE, 2027-01-01) — selfdoc#43, ADR-0026.** Wires the slice-2b
   fallback into `cli._read_store` behind an **opt-in**, off by default. `SELFDOC_GIT_AUTHORSHIP`
   truthy → reads (CLI + MCP, shared `_read_store`) derive authors from git for ADRs lacking

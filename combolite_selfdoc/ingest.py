@@ -463,6 +463,50 @@ def ingest_authorship(
     return written
 
 
+def ingest_grants(
+    conn: Conn,
+    records: list[AdrRecord],
+    *,
+    spine_store: int,
+    dev_store: int,
+) -> int:
+    """Populate developers + ``can_read`` edges from the records' ``## Readers`` (ADR-0027).
+
+    The committed read-grant source: each record's :attr:`AdrRecord.readers` (handles from its
+    ``## Readers`` section). Creates a ``developers`` row for each distinct not-yet-present
+    reader (``dev_id`` = handle; a reader-only handle is a developer too), then writes one
+    ``can_read`` edge per (reader, ADR) -- many-to-many. Call after :func:`ingest_dir` and
+    :func:`ensure_dev_schema`. Idempotent developer creation. Access is modeled, not enforced
+    (ADR-0022). Returns the number of edges written.
+    """
+    existing = set(_dev_entry_map(conn))
+    new_devs: list[str] = []
+    for rec in records:
+        for handle in rec.readers:
+            if handle not in existing and handle not in new_devs:
+                new_devs.append(handle)
+    for handle in new_devs:
+        ingest_developer(conn, Developer(dev_id=handle, handle=handle))
+
+    dev_entries = _dev_entry_map(conn)
+    adr_entries = _spine_entry_map(conn)
+    type_id = conn.ensure_link_type(CAN_READ_TYPE)
+    written = 0
+    for rec in records:
+        dst = adr_entries.get((rec.repo, rec.number))
+        if dst is None:  # pragma: no cover - a record is always in the store
+            continue
+        for handle in rec.readers:
+            src = dev_entries[handle]
+            conn.exec(
+                f"LINK {lit_int(type_id)} "
+                f"FROM {lit_int(dev_store)}:{lit_int(src)} "
+                f"TO {lit_int(spine_store)}:{lit_int(dst)};"
+            )
+            written += 1
+    return written
+
+
 # ---- Git-derived authorship fallback (ADR-0022 slice 2b / ADR-0025). ----
 # Privacy (master §5): a handle is only ever a git login handle, never a person's name or
 # email. The one privacy-safe automatic mapping is the GitHub noreply form

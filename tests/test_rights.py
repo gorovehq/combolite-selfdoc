@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from combolite_selfdoc import facade, ingest, retrieve
+from combolite_selfdoc import facade, ingest, parser, retrieve
 from combolite_selfdoc.cmbql import lit_int, quote_str
 
 _ADR_DIR = Path(__file__).resolve().parents[1] / "docs" / "adr"
@@ -298,3 +298,77 @@ def test_git_log_authors_unavailable_returns_empty(tmp_path: Path) -> None:
     """The real git_log is fail-open: a non-repository directory yields no authors, no error."""
     assert ingest.git_log_authors(tmp_path, "0001-x.md") == []
     assert ingest.git_log_authors(tmp_path, "") == []
+
+
+# ---- can_read grant source: the ## Readers section (ADR-0027) ----
+
+
+def _readers_corpus(
+    tmp_path: Path, readers: list[str], authors: list[str] | None = None
+) -> Path:
+    """A temp ADR dir with one ADR carrying ## Readers (and optionally ## Authors)."""
+    d = tmp_path / "adr"
+    d.mkdir()
+    body = "# 1. One\n\n## Status\nProposed — 2027-01-01\n\n## Context\nBody.\n"
+    if authors:
+        body += "\n## Authors\n" + ", ".join(authors) + "\n"
+    if readers is not None:
+        body += "\n## Readers\n" + ", ".join(readers) + "\n"
+    (d / "0001-one.md").write_text(body, encoding="utf-8")
+    return d
+
+
+def _ingest_with_grants(
+    conn: facade.Conn, adr_dir: Path
+) -> tuple[int, int, list[ingest.AdrRecord]]:
+    """Ingest a corpus + developers + can_read grants; return stores and records."""
+    spine = ingest.ensure_schema(conn)
+    records = ingest.ingest_dir(conn, adr_dir, _REPO)
+    dev = ingest.ensure_dev_schema(conn)
+    ingest.ingest_grants(conn, records, spine_store=spine, dev_store=dev)
+    return spine, dev, records
+
+
+def test_parse_readers_section() -> None:
+    """## Readers parses to de-duplicated handles in order; absent -> empty."""
+    md = "# 1. T\n\n## Status\nProposed — 2027-01-01\n\n## Readers\n- alice-h\n- bob-h, alice-h\n"
+    rec = parser.parse_adr_text(md, _REPO, source_path="0001-t.md")
+    assert rec.readers == ("alice-h", "bob-h")
+    plain = parser.parse_adr_text("# 1. T\n\n## Status\nProposed — 2027-01-01\n", _REPO)
+    assert plain.readers == ()
+
+
+def test_grants_round_trip(conn: facade.Conn, tmp_path: Path) -> None:
+    """## Readers yields can_read edges the retrieve accessors read back (ADR-0027)."""
+    d = _readers_corpus(tmp_path, ["alice-h", "bob-h"])
+    _ingest_with_grants(conn, d)
+    assert [m.number for m in retrieve.can_read(conn, "alice-h")] == [1]
+    assert sorted(dev.dev_id for dev in retrieve.readers_of(conn, _REPO, 1)) == ["alice-h", "bob-h"]
+
+
+def test_grants_reader_only_handle_becomes_a_developer(
+    conn: facade.Conn, tmp_path: Path
+) -> None:
+    """A reader handle that is not an author is still created as a developer row."""
+    d = _readers_corpus(tmp_path, ["reader-only"])
+    _ingest_with_grants(conn, d)
+    assert "reader-only" in ingest._dev_entry_map(conn)
+    assert [m.number for m in retrieve.can_read(conn, "reader-only")] == [1]
+
+
+def test_grants_distinct_from_authored(conn: facade.Conn, tmp_path: Path) -> None:
+    """can_read (## Readers) and authored (## Authors) stay separate edge lanes."""
+    d = _readers_corpus(tmp_path, ["reader-h"], authors=["author-h"])
+    spine, dev, records = _ingest_with_grants(conn, d)
+    ingest.ingest_authorship(conn, records, spine_store=spine, dev_store=dev)
+    assert [m.number for m in retrieve.can_read(conn, "reader-h")] == [1]
+    assert retrieve.can_read(conn, "author-h") == []
+    assert [m.number for m in retrieve.authored_by(conn, "author-h")] == [1]
+    assert retrieve.authored_by(conn, "reader-h") == []
+
+
+def test_grants_empty_without_readers_section(conn: facade.Conn, tmp_path: Path) -> None:
+    """No ## Readers section -> no can_read edges (empty, not an error)."""
+    d = _readers_corpus(tmp_path, [], authors=["author-h"])
+    _ingest_with_grants(conn, d)
+    assert retrieve.readers_of(conn, _REPO, 1) == []
