@@ -1,0 +1,15 @@
+# jev-funnel enrollment — this repo is gated by the SSDLC ingest funnel.
+enrolled = true
+[gates]
+check = "scripts/check.sh"
+chaos = "scripts/check.sh --chaos"
+[cadence]
+# selfdoc keeps no CHANGELOG — its authored product is the DB-generated docs/adr/*.md plus
+# docs/dev/plan.md (ADR-0023). require_adr stays on: every slice lands an ADR.
+require_changelog = false
+require_adr = true
+[cadence.agent]
+# Shell commands the agent adapter runs at session end (exit 0 = satisfied). Declare per repo so the
+# funnel never hard-depends on a specific MCP/harness. Leave empty to not enforce.
+mirror_refreshed = ""
+boundary_codified = ""
