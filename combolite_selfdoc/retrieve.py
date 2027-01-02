@@ -23,6 +23,7 @@ from .facade import Conn, Row, Vector
 from .ingest import (
     AUTHORED_TYPE,
     BODY_STORE,
+    CAN_READ_TARGET_TYPE,
     CAN_READ_TYPE,
     DEV_STORE,
     EMBARGO_META,
@@ -31,10 +32,12 @@ from .ingest import (
     REFERENCES_TYPE,
     SPINE_STORE,
     SUPERSEDES_TYPE,
+    TARGET_STORE,
     TS_STORE,
     VEC_STORE,
     Developer,
     _cadence_series_id,
+    target_id,
 )
 
 
@@ -489,3 +492,70 @@ def authors_of(conn: Conn, repo: str, number: int) -> list[Developer]:
 def readers_of(conn: Conn, repo: str, number: int) -> list[Developer]:
     """Developers who may read ADR ``(repo, number)`` (ADR-0022; modeled). ``[]`` if absent."""
     return _developers_to_adr(conn, repo, number, CAN_READ_TYPE)
+
+
+# --- Multi-rights: non-ADR can_read targets (ADR-0022 slice 5) --------------
+@dataclass(frozen=True)
+class RightsTarget:
+    """A grantable non-ADR read target: a ``kind`` (repo / enclave) and a ``name``."""
+
+    target_id: str
+    kind: str
+    name: str
+
+
+def _target_index(conn: Conn) -> tuple[dict[str, int], dict[int, RightsTarget]]:
+    """Index rights targets once: ``target_id -> entry`` and ``entry -> RightsTarget``."""
+    rows = conn.query_rows(
+        f'SELECT target_id, kind, name, Field("$entry_id") FROM Scan({quote_str(TARGET_STORE)})'
+    )
+    id_to_entry: dict[str, int] = {}
+    entry_to_target: dict[int, RightsTarget] = {}
+    for row in rows:
+        tid, kind, name, entry = row[0], row[1], row[2], row[3]
+        if isinstance(tid, str) and isinstance(kind, str) and isinstance(entry, int):
+            id_to_entry[tid] = entry
+            entry_to_target[entry] = RightsTarget(
+                target_id=tid, kind=kind, name=name if isinstance(name, str) else ""
+            )
+    return id_to_entry, entry_to_target
+
+
+def readable_targets(conn: Conn, dev_id: str) -> list[RightsTarget]:
+    """The non-ADR targets ``dev_id`` may read (ADR-0022; modeled). ``[]`` if absent.
+
+    Separate from :func:`can_read` (which returns ADR targets) -- a distinct edge
+    type keeps the two from bleeding together. Ordered by ``target_id``.
+    """
+    id_to_entry, _ = _dev_index(conn)
+    seed = id_to_entry.get(dev_id)
+    if seed is None:
+        return []
+    _, entry_to_target = _target_index(conn)
+    rows = conn.query_rows(
+        'SELECT Field("$entry_id") '
+        f"FROM Scan({quote_str(DEV_STORE)}) "
+        f'WHERE Field("$entry_id") == {lit_int(seed)} '
+        f'| traverse(link: {quote_str(CAN_READ_TARGET_TYPE)}, dir: "fwd", min: 1, max: 1)'
+    )
+    out = [entry_to_target[r[0]] for r in rows if isinstance(r[0], int) and r[0] in entry_to_target]
+    out.sort(key=lambda t: t.target_id)
+    return out
+
+
+def target_readers(conn: Conn, kind: str, name: str) -> list[Developer]:
+    """Developers who may read the non-ADR target ``kind:name`` (ADR-0022). ``[]`` if absent."""
+    id_to_entry, _ = _target_index(conn)
+    seed = id_to_entry.get(target_id(kind, name))
+    if seed is None:
+        return []
+    _, entry_to_dev = _dev_index(conn)
+    rows = conn.query_rows(
+        'SELECT Field("$entry_id") '
+        f"FROM Scan({quote_str(TARGET_STORE)}) "
+        f'WHERE Field("$entry_id") == {lit_int(seed)} '
+        f'| traverse(link: {quote_str(CAN_READ_TARGET_TYPE)}, dir: "rev", min: 1, max: 1)'
+    )
+    out = [entry_to_dev[r[0]] for r in rows if isinstance(r[0], int) and r[0] in entry_to_dev]
+    out.sort(key=lambda d: d.dev_id)
+    return out

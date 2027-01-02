@@ -320,6 +320,96 @@ def link_can_read(
     )
 
 
+# --- Slice 5 (ADR-0022): can_read to a non-ADR target (repo / enclave) ------
+# An ADR node is its spine row; a repo or enclave has no such row, so a grantable
+# non-ADR target is a row in ``rights_targets`` (kind + name), and its node is that
+# row. A DISTINCT edge type (``can_read_target``) keeps these edges single-target-
+# store, so a reader never confuses a target entry with an ADR (spine) entry -- the
+# ``can_read`` type stays dev -> ADR only. Access is still MODELED, not enforced: a
+# ``can_read_target`` to ``enclave:embargo`` records the grant; the enclave's own
+# KEK boundary is what actually gates decryption (ADR-0022; core ADR-0028).
+TARGET_STORE = "rights_targets"
+CAN_READ_TARGET_TYPE = "can_read_target"
+TARGET_KINDS = ("repo", "enclave")
+
+_TARGET_COLUMNS = [
+    Column("target_id", TYPE_STRING, not_null=True),  # f"{kind}:{name}"
+    Column("kind", TYPE_STRING, not_null=True),
+    Column("name", TYPE_STRING, not_null=True),
+]
+
+
+def target_id(kind: str, name: str) -> str:
+    """The stable id of a grantable non-ADR target: ``f"{kind}:{name}"``."""
+    return f"{kind}:{name}"
+
+
+def ensure_rights_targets_schema(conn: Conn) -> int:
+    """Create the ``rights_targets`` table + register the ``can_read_target`` type.
+
+    Registers the edge type (idempotent) so a reader can filter on it before any
+    such edge exists (see :func:`ensure_dev_schema`). Returns the store id.
+    """
+    store = conn.create_table(TARGET_STORE, _TARGET_COLUMNS, primary_key=[0])
+    conn.ensure_link_type(CAN_READ_TARGET_TYPE)
+    return store
+
+
+def ingest_target(conn: Conn, kind: str, name: str) -> None:
+    """Insert one grantable target row (ADR-0022 slice 5). Fail-closed on a bad kind.
+
+    ``kind`` must be one of :data:`TARGET_KINDS` (``repo`` / ``enclave``); anything
+    else raises :class:`GrantError`. Call after :func:`ensure_rights_targets_schema`.
+    """
+    if kind not in TARGET_KINDS:
+        raise GrantError(f"unknown target kind {kind!r} (expected one of {TARGET_KINDS})")
+    conn.exec(
+        f"INSERT INTO TABLE {quote_str(TARGET_STORE)} (target_id, kind, name) VALUES ("
+        f"{quote_str(target_id(kind, name))}, {quote_str(kind)}, {quote_str(name)});"
+    )
+
+
+def _target_entry_map(conn: Conn) -> dict[str, int]:
+    """Map each ``target_id`` to its ``rights_targets`` row entry id (the endpoint)."""
+    rows = conn.query_rows(
+        f'SELECT target_id, Field("$entry_id") FROM Scan({quote_str(TARGET_STORE)})'
+    )
+    out: dict[str, int] = {}
+    for row in rows:
+        tid, entry = row[0], row[1]
+        if isinstance(tid, str) and isinstance(entry, int):
+            out[tid] = entry
+    return out
+
+
+def link_can_read_target(
+    conn: Conn,
+    dev_id: str,
+    kind: str,
+    name: str,
+    *,
+    dev_store: int,
+    target_store: int,
+) -> None:
+    """Record that ``dev_id`` may read the non-ADR target ``kind:name`` (ADR-0022). Fail-closed.
+
+    Raises :class:`GrantError` if the developer or the target is not in the store.
+    Access is MODELED, not enforced -- enforcement is a consumer.
+    """
+    src = _dev_entry_map(conn).get(dev_id)
+    if src is None:
+        raise GrantError(f"unknown developer {dev_id!r}")
+    dst = _target_entry_map(conn).get(target_id(kind, name))
+    if dst is None:
+        raise GrantError(f"unknown target {target_id(kind, name)!r}")
+    type_id = conn.ensure_link_type(CAN_READ_TARGET_TYPE)
+    conn.exec(
+        f"LINK {lit_int(type_id)} "
+        f"FROM {lit_int(dev_store)}:{lit_int(src)} "
+        f"TO {lit_int(target_store)}:{lit_int(dst)};"
+    )
+
+
 def ingest_authorship(
     conn: Conn,
     records: list[AdrRecord],
