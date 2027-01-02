@@ -181,6 +181,16 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     are retired to stopgap (demoted, not deleted — deletion is a separate confirmed step).
     `memory-graph` untouched. Project-specific relaxation of `workflow-knowledge-base`.
     No code change; the previously-owed codebase-memory ADR mirror is moot. Full suite 110.
+- **Multi-rights slice 2b (DONE, 2027-01-01) — selfdoc#43, ADR-0025.** Git-derived authorship
+  **fallback** for ADRs with no committed `## Authors`. `ingest.ingest_git_authorship` (fallback
+  only — `## Authors` wins) resolves each git `(name, email)` privacy-safely: `author_map`
+  (email→name) → GitHub noreply `<id>+<handle>@…` → else **skip** (never synthesize a handle from
+  a real name/email, master §5). `git_log_authors` shells `git log` (fixed argv, fail-open to `[]`)
+  and is **injectable**, so the suite stays hermetic. Distinct handles → `developers` rows +
+  `authored` edges (many-to-many). Deliberately **not** auto-wired into `_read_store` (would make
+  reads non-hermetic + surface git identities by default — an opt-in follow-up). `tests/test_rights.py`
+  +7 (precedence, noreply, author_map, skip-unmappable, curated-wins, dedup, fail-open). Full suite
+  179; ruff/mypy green. #43 open: wire the fallback (opt-in) + a grant source.
 - **Multi-rights slice 6 (DONE, 2027-01-01) — selfdoc#43, ADR-0024.** Agent read surface for
   rights targets (the slice-5 data layer had none). `cli.py`: `readable-targets --dev` /
   `target-readers --kind --name` (JSON, fail-closed, empty-until-grant). `mcp_server.py`:
