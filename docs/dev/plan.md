@@ -181,6 +181,14 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     are retired to stopgap (demoted, not deleted — deletion is a separate confirmed step).
     `memory-graph` untouched. Project-specific relaxation of `workflow-knowledge-base`.
     No code change; the previously-owed codebase-memory ADR mirror is moot. Full suite 110.
+- **Coverage-guided fuzz — 2nd boundary + runner + replay (DONE, 2027-01-02) — selfdoc#33, ADR-0030.**
+  Extends the atheris gate (ADR-0021 covered `parse_adr_text`) to the newer `rights_source.parse_target_grants`
+  boundary (ADR-0028): `fuzz/fuzz_rights_source.py` (same fail-closed contract). Adds `scripts/fuzz.sh`
+  (`parser|rights_source|all` + seconds; seeds a corpus copy; **local/on-demand only** — hosted CI hold +
+  gated workflow) and `tests/test_fuzz_regressions.py` (replays saved findings under
+  `tests/fuzz_corpus/<target>/` fail-closed, hermetic, per-commit; each dir seeded). Mechanizes the
+  finding→committed-regression loop. atheris stays the opt-in `fuzz` extra. Full suite 208; ruff/mypy green.
+  **Closes #33.** Both untrusted boundaries now under the coverage-guided gate.
 - **Seed committed grant data (DONE, 2027-01-02) — selfdoc#57, ADR-0029.** Closes #43's data
   follow-up. Authorship = git-derived (git is the record; sole author `0xb007ab1e`): committed
   `docs/rights/authors.map.json` (noreply email → handle), surfaced via the ADR-0026 opt-in
