@@ -59,6 +59,15 @@ def test_api_embedder_requires_key_and_endpoint() -> None:
         embed.ApiEmbedder("m", _DIMS, endpoint="https://e", api_key="")
     with pytest.raises(ValueError, match="endpoint"):
         embed.ApiEmbedder("m", _DIMS, endpoint="", api_key="k")
+    # Scheme guard (SSRF / scheme hardening): only http(s) endpoints are accepted.
+    with pytest.raises(ValueError, match="http"):
+        embed.ApiEmbedder("m", _DIMS, endpoint="file:///etc/passwd", api_key="k")
+
+
+def test_api_transport_refuses_non_http_url() -> None:
+    """The default urllib transport refuses a non-http(s) URL (scheme guard at the call site)."""
+    with pytest.raises(ValueError, match="non-http"):
+        embed._urllib_post("ftp://host/x", {}, b"{}")
 
 
 def test_from_env_defaults_to_stub(monkeypatch: pytest.MonkeyPatch) -> None:

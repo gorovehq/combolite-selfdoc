@@ -181,6 +181,7 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     are retired to stopgap (demoted, not deleted — deletion is a separate confirmed step).
     `memory-graph` untouched. Project-specific relaxation of `workflow-knowledge-base`.
     No code change; the previously-owed codebase-memory ADR mirror is moot. Full suite 110.
+- **Security gates SAST+secret-scan+SCA (DONE, 2027-01-02) — selfdoc#60, ADR-0032.** bandit (per-commit, med/med; B310 urllib fixed with an http(s) scheme guard + nosec; B608 CMBQL escaped-value f-strings + fixed-arg subprocess below threshold), detect-secrets (per-commit, .secrets.baseline of test-fixture keys), pip-audit (on-demand `check.sh --audit`, network). Tools pinned in dev. Suite 211. Completes 3 of #60; owed remainder: hashed lockfile + doc-site.
 - **Coverage gate (DONE, 2027-01-02) — selfdoc#60/ADR-0031; gap-analysis remediation.** Codified the
   §4 coverage mandate (was owed, `pytest -q` only). `check.sh`: `--cov-branch --cov-fail-under=90`
   baseline (suite 91.66%, no-regression floor) **+** a 100% check over the critical untrusted-input

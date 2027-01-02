@@ -126,8 +126,15 @@ def _urllib_post(url: str, headers: dict[str, str], body: bytes) -> bytes:
     """
     import urllib.request  # noqa: PLC0415  # stdlib, lazy so the module imports without network use
 
+    # Defense in depth (SSRF / scheme): only ever POST over http(s). The endpoint is
+    # operator-configured, but guard the scheme at the call site so no file://, gopher://,
+    # ftp:// etc. can ever be opened (also validated in ApiEmbedder.__init__).
+    if not url.lower().startswith(("https://", "http://")):
+        raise ValueError("refusing to fetch a non-http(s) URL")
     request = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310  # configured endpoint
+    # Justification: scheme-guarded (above) http(s) POST to the operator-configured endpoint
+    # with a 30s timeout; the URL is config, not untrusted input. (noqa=ruff, nosec=bandit.)
+    with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310  # nosec B310
         return bytes(response.read())
 
 
@@ -158,6 +165,8 @@ class ApiEmbedder:
             raise ValueError("api_key must be non-empty")
         if not endpoint:
             raise ValueError("endpoint must be non-empty")
+        if not endpoint.lower().startswith(("https://", "http://")):
+            raise ValueError("endpoint must be an http(s) URL")
         self._model = model
         self._dims = dims
         self._endpoint = endpoint
