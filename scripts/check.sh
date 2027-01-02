@@ -2,8 +2,9 @@
 # combolite-selfdoc gate suite — the jev-funnel [gates] entry point.
 #
 # Contract (jev-funnel SPEC §3): exit 0 = green (commit/push allowed); nonzero = BLOCK.
-#   ./scripts/check.sh           deterministic suite (lint, types, full tests incl. parity)
+#   ./scripts/check.sh           deterministic suite (lint, types, SAST, secret-scan, tests+coverage)
 #   ./scripts/check.sh --chaos   adversarial / fault suite (guards proven to go red on bad input)
+#   ./scripts/check.sh --audit   SCA: pip-audit over the deps (network; on-demand, not per-commit)
 #
 # Dogfood: the full pytest run includes the round-trip parity gate (tests/test_parity.py) that
 # regenerates every committed ADR from a real combolite database through the public facade ABI —
@@ -16,7 +17,9 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$here"
 
 chaos=0
+audit=0
 [ "${1:-}" = "--chaos" ] && chaos=1
+[ "${1:-}" = "--audit" ] && audit=1
 
 # Python: prefer the repo venv, fall back to python3 on PATH.
 if [ -x .venv/bin/python ]; then
@@ -38,9 +41,26 @@ if [ "$chaos" = 1 ]; then
   exit 0
 fi
 
-# Deterministic gate suite (workflow-cicd order): lint → type-check → tests + coverage.
+if [ "$audit" = 1 ]; then
+  # SCA (workflow-vuln-mgmt): pip-audit queries the PyPI/OSV advisory DB over the network, so it
+  # is an on-demand / scheduled gate — NOT per-commit (a per-commit net call would hang offline).
+  # Block on any known vulnerability in the resolved dependency set.
+  run "$PY" -m pip_audit --progress-spinner off
+  exit 0
+fi
+
+# Deterministic gate suite (workflow-cicd order): lint → type-check → SAST → secret-scan → tests.
 run "$PY" -m ruff check .
 run "$PY" -m mypy combolite_selfdoc
+# SAST (lang-python, workflow-cicd): block on medium-severity/medium-confidence+ findings. The
+# CMBQL f-string queries (B608, low confidence) escape every value via lit_int/quote_str, and the
+# one urllib call (B310) is scheme-guarded + nosec-justified, so this is clean; a new real issue
+# reddens it. Offline + fast, so it runs per-commit.
+run "$PY" -m bandit -q -r combolite_selfdoc --severity-level medium --confidence-level medium
+# Secret-scan (workflow-secrets): fail on any secret not in the audited .secrets.baseline (the
+# recorded entries are test fixtures — fake keys). Offline, over tracked files only.
+echo "== detect-secrets-hook (secret scan) ==" >&2
+git ls-files -z | xargs -0 "$PY" -m detect_secrets.pre_commit_hook --baseline .secrets.baseline
 # Coverage (master §4, ADR-0031): ≥90% line+branch baseline (no-regression floor; the mandate
 # minimum), AND 100% on the critical untrusted-input parse boundaries — parser.py (ADR markdown)
 # and rights_source.py (can_read_target source). Fail-closed: pytest-cov / coverage exit nonzero
@@ -49,7 +69,7 @@ run "$PY" -m pytest -q --cov=combolite_selfdoc --cov-branch --cov-report=term-mi
   --cov-fail-under=90
 run "$PY" -m coverage report --include='*/parser.py,*/rights_source.py' --fail-under=100
 
-# NOTE (owed gates, tracked: selfdoc#60): secret-scan, SAST (bandit), SCA (pip-audit), a hashed
-# lockfile, and a doc-site generator are not yet installed/configured in this environment. They
-# are fail-closed when present; faking a pass would defeat the gate, so they are tracked as owed
-# (#60) rather than stubbed green here. Coverage (above) is no longer owed — it landed in ADR-0031.
+# NOTE (owed gates, tracked: selfdoc#60): SAST (bandit), secret-scan (detect-secrets), SCA
+# (pip-audit, --audit), and coverage (ADR-0031) have landed. Still owed: a hashed lockfile and a
+# doc-site generator (pdoc/mkdocstrings). Fail-closed when present; tracked in #60 rather than
+# stubbed green here.
