@@ -9,11 +9,12 @@ ADR not in the store is rejected (ADR-0022 fail-closed cardinality).
 from __future__ import annotations
 
 import dataclasses
+import json
 from pathlib import Path
 
 import pytest
 
-from combolite_selfdoc import facade, ingest, parser, retrieve
+from combolite_selfdoc import cli, facade, ingest, parser, retrieve, rights_source
 from combolite_selfdoc.cmbql import lit_int, quote_str
 
 _ADR_DIR = Path(__file__).resolve().parents[1] / "docs" / "adr"
@@ -372,3 +373,106 @@ def test_grants_empty_without_readers_section(conn: facade.Conn, tmp_path: Path)
     d = _readers_corpus(tmp_path, [], authors=["author-h"])
     _ingest_with_grants(conn, d)
     assert retrieve.readers_of(conn, _REPO, 1) == []
+
+
+# ---- can_read_target grant source: docs/rights/targets.md (ADR-0028) ----
+
+
+def test_target_kinds_in_step_with_ingest() -> None:
+    """rights_source.TARGET_KINDS mirrors ingest.TARGET_KINDS (duplicated to avoid a cycle)."""
+    assert rights_source.TARGET_KINDS == ingest.TARGET_KINDS
+
+
+def test_parse_target_grants_basic() -> None:
+    """## kind:name sections + Readers: lines parse to TargetGrant rows in order."""
+    text = "# Targets\n\n## repo:r1\nReaders: a, b\n\n## enclave:e1\nReaders: c\n"
+    grants = rights_source.parse_target_grants(text)
+    assert [(g.kind, g.name, g.readers) for g in grants] == [
+        ("repo", "r1", ("a", "b")),
+        ("enclave", "e1", ("c",)),
+    ]
+
+
+def test_parse_target_grants_no_readers_line_is_empty() -> None:
+    """A target section with no Readers: line declares the target with no grants."""
+    grants = rights_source.parse_target_grants("## repo:r1\nsome prose, not a readers line\n")
+    assert grants == [rights_source.TargetGrant("repo", "r1", ())]
+
+
+def test_parse_target_grants_unknown_kind_fails_closed() -> None:
+    """An unknown target kind raises the typed RightsSourceError (never a bare one)."""
+    with pytest.raises(rights_source.RightsSourceError, match="unknown target kind"):
+        rights_source.parse_target_grants("## team:x\nReaders: a\n")
+
+
+def test_parse_target_grants_duplicate_fails_closed() -> None:
+    """A duplicated kind:name raises RightsSourceError."""
+    with pytest.raises(rights_source.RightsSourceError, match="duplicate target"):
+        rights_source.parse_target_grants("## repo:r1\nReaders: a\n## repo:r1\nReaders: b\n")
+
+
+def test_ingest_target_grants_round_trip(conn: facade.Conn) -> None:
+    """Grants become rights_targets rows + can_read_target edges the accessors read back."""
+    dev = ingest.ensure_dev_schema(conn)
+    tstore = ingest.ensure_rights_targets_schema(conn)
+    grants = [
+        rights_source.TargetGrant("repo", "combolite-selfdoc", ("alice-h", "bob-h")),
+        rights_source.TargetGrant("enclave", "governance", ("carol-h",)),
+    ]
+    expected_edges = sum(len(g.readers) for g in grants)
+    written = ingest.ingest_target_grants(conn, grants, dev_store=dev, target_store=tstore)
+    assert written == expected_edges
+    assert [t.name for t in retrieve.readable_targets(conn, "alice-h")] == ["combolite-selfdoc"]
+    assert [d.dev_id for d in retrieve.target_readers(conn, "enclave", "governance")] == ["carol-h"]
+    assert retrieve.readable_targets(conn, "carol-h")[0].kind == "enclave"
+
+
+def test_ingest_target_grants_reader_only_handle_becomes_developer(conn: facade.Conn) -> None:
+    """A target-grant reader not seen elsewhere is still created as a developer."""
+    dev = ingest.ensure_dev_schema(conn)
+    tstore = ingest.ensure_rights_targets_schema(conn)
+    grants = [rights_source.TargetGrant("repo", "r1", ("target-only",))]
+    ingest.ingest_target_grants(conn, grants, dev_store=dev, target_store=tstore)
+    assert "target-only" in ingest._dev_entry_map(conn)
+
+
+def _adr_corpus(tmp_path: Path) -> Path:
+    """A minimal one-ADR corpus dir (for wiring the CLI read path)."""
+    d = tmp_path / "adr"
+    d.mkdir()
+    (d / "0001-one.md").write_text(
+        "# 1. One\n\n## Status\nProposed — 2027-01-01\n\n## Context\nBody.\n", encoding="utf-8"
+    )
+    return d
+
+
+def test_target_verbs_read_the_grant_source(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """readable-targets / target-readers read back docs/rights/targets.md (ADR-0028)."""
+    adr = _adr_corpus(tmp_path)
+    rights = tmp_path / "rights"
+    rights.mkdir()
+    (rights / "targets.md").write_text(
+        "## repo:combolite-selfdoc\nReaders: alice-h, bob-h\n", encoding="utf-8"
+    )
+    absent = str(tmp_path / "absent.ndjson")
+    base = ["--adr-dir", str(adr)]
+    tail = ["--from-export", absent]
+    assert cli.main([*base, "readable-targets", "--dev", "alice-h", *tail]) == 0
+    assert [t["name"] for t in json.loads(capsys.readouterr().out)] == ["combolite-selfdoc"]
+    argv = [*base, "target-readers", "--kind", "repo", "--name", "combolite-selfdoc", *tail]
+    assert cli.main(argv) == 0
+    assert sorted(x["dev_id"] for x in json.loads(capsys.readouterr().out)) == ["alice-h", "bob-h"]
+
+
+def test_target_verbs_empty_without_grant_source(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """No docs/rights/targets.md -> the target verbs read back empty (not an error)."""
+    adr = _adr_corpus(tmp_path)
+    absent = str(tmp_path / "absent.ndjson")
+    rc = cli.main(["--adr-dir", str(adr), "readable-targets", "--dev", "alice-h",
+                   "--from-export", absent])
+    assert rc == 0
+    assert json.loads(capsys.readouterr().out) == []

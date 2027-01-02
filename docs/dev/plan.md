@@ -181,6 +181,16 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     are retired to stopgap (demoted, not deleted — deletion is a separate confirmed step).
     `memory-graph` untouched. Project-specific relaxation of `workflow-knowledge-base`.
     No code change; the previously-owed codebase-memory ADR mirror is moot. Full suite 110.
+- **can_read_target grant source (DONE, 2027-01-01) — selfdoc#43, ADR-0028.** A committed
+  `docs/rights/targets.md` is the source for `can_read_target` (repo/enclave) grants: `## kind:name`
+  sections + `Readers:` lines. New `rights_source.py` (`parse_target_grants` → `TargetGrant`,
+  fail-closed on unknown kind / duplicate; fuzz-gated in `test_parser_fuzz.py`). `ingest.ingest_target_grants`
+  → `rights_targets` rows + `developers` + `can_read_target` edges (target-only handles become
+  developers). `_read_store` loads the file when present (sibling of the ADR dir), so
+  `readable-targets`/`target-readers` + `adr_readable_targets`/`adr_target_readers` read real grants;
+  absent → empty. Hermetic, applied unconditionally. `test_rights.py` +8, `test_parser_fuzz.py` +2.
+  Full suite 202; ruff/mypy green. **#43 read-grant sources complete** (`can_read` via `## Readers`,
+  `can_read_target` via `docs/rights/targets.md`).
 - **can_read grant source (DONE, 2027-01-01) — selfdoc#43, ADR-0027.** A committed `## Readers`
   ADR section is the source for `can_read` grants (developer handles who may read the ADR),
   mirroring `## Authors`. Parser: `_READERS_SECTION` + `AdrRecord.readers` via the shared

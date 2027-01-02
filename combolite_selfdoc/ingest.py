@@ -39,6 +39,7 @@ from .facade import (
     Vector,
 )
 from .parser import AdrRecord, parse_adr_dir
+from .rights_source import TargetGrant
 
 # CMBQL string literals cap at 512 bytes; spine values are all short, so they go
 # in as escaped literals. A value at risk of exceeding this (none on the spine
@@ -411,6 +412,50 @@ def link_can_read_target(
         f"FROM {lit_int(dev_store)}:{lit_int(src)} "
         f"TO {lit_int(target_store)}:{lit_int(dst)};"
     )
+
+
+def ingest_target_grants(
+    conn: Conn,
+    grants: list[TargetGrant],
+    *,
+    dev_store: int,
+    target_store: int,
+) -> int:
+    """Populate ``rights_targets`` rows + ``can_read_target`` edges from the grant source.
+
+    The committed ``can_read_target`` source (``docs/rights/targets.md`` parsed to
+    :class:`~combolite_selfdoc.rights_source.TargetGrant` rows, ADR-0028): creates each
+    not-yet-present target row (idempotent; fail-closed on a bad kind via :func:`ingest_target`),
+    a ``developers`` row for each distinct not-yet-present reader, then one ``can_read_target``
+    edge per (reader, target). Call after :func:`ensure_rights_targets_schema` and
+    :func:`ensure_dev_schema`. Access is modeled, not enforced (ADR-0022). Returns the edge
+    count.
+    """
+    existing_targets = set(_target_entry_map(conn))
+    for grant in grants:
+        tid = target_id(grant.kind, grant.name)
+        if tid not in existing_targets:
+            ingest_target(conn, grant.kind, grant.name)
+            existing_targets.add(tid)
+
+    existing_devs = set(_dev_entry_map(conn))
+    new_devs: list[str] = []
+    for grant in grants:
+        for handle in grant.readers:
+            if handle not in existing_devs and handle not in new_devs:
+                new_devs.append(handle)
+    for handle in new_devs:
+        ingest_developer(conn, Developer(dev_id=handle, handle=handle))
+
+    written = 0
+    for grant in grants:
+        for handle in grant.readers:
+            link_can_read_target(
+                conn, handle, grant.kind, grant.name,
+                dev_store=dev_store, target_store=target_store,
+            )
+            written += 1
+    return written
 
 
 def ingest_authorship(
