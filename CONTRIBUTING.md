@@ -15,6 +15,18 @@ pip install -e '.[dev]'          # gate tooling (ruff, mypy, pytest-cov, bandit,
 # optional extras: '.[mcp]' (MCP server), '.[fuzz]' (atheris), '.[docs]' (pdoc)
 ```
 
+**Reproducible gate env (hash-pinned, std-supplychain):** the `dev` closure is locked with
+cryptographic hashes in [`requirements/dev.lock`](requirements/dev.lock). For a byte-reproducible,
+tamper-evident install, use it instead of the extra:
+```sh
+pip install --require-hashes -r requirements/dev.lock && pip install -e . --no-deps
+```
+Regenerate the lock whenever a dependency pin changes (pip-compile resolves the closure + hashes):
+```sh
+pip install pip-tools
+pip-compile --generate-hashes --allow-unsafe --extra dev -o requirements/dev.lock pyproject.toml
+```
+
 ## Branch & commit
 - Branch off `main`: `type_short-description` (`feat_`, `fix_`, `test_`, `docs_`, `build_`,
   `refactor_`). Keep branches short-lived.

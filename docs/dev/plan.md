@@ -181,6 +181,7 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     are retired to stopgap (demoted, not deleted — deletion is a separate confirmed step).
     `memory-graph` untouched. Project-specific relaxation of `workflow-knowledge-base`.
     No code change; the previously-owed codebase-memory ADR mirror is moot. Full suite 110.
+- **Hashed dependency lockfile (DONE, 2027-01-02) — selfdoc#60, ADR-0034.** Last owed #60 gate. `requirements/dev.lock` = hash-pinned transitive closure of the dev extra (gate tooling; 70 pkgs, sha256 per artifact) via `pip-compile --generate-hashes --allow-unsafe`. `--require-hashes` installable (verified). CONTRIBUTING documents reproducible install + regen. Secret-scan excludes `requirements/*.lock` (hashes not secrets). Core runtime deps empty; fuzz/docs extras stay opt-in/unlocked. **#60 fully remediated — no owed gate remains.**
 - **Repo hygiene + doc-site (DONE, 2027-01-02) — selfdoc#60, ADR-0033.** pdoc doc-site generator
   (`scripts/docs.sh` → `docs/api/`, git-ignored build artifact; `docs` extra) satisfying the §1 docs
   mandate (enforced docstrings + configured generator). Added `SECURITY.md` (private advisory reporting),

@@ -58,9 +58,11 @@ run "$PY" -m mypy combolite_selfdoc
 # reddens it. Offline + fast, so it runs per-commit.
 run "$PY" -m bandit -q -r combolite_selfdoc --severity-level medium --confidence-level medium
 # Secret-scan (workflow-secrets): fail on any secret not in the audited .secrets.baseline (the
-# recorded entries are test fixtures — fake keys). Offline, over tracked files only.
+# recorded entries are test fixtures — fake keys). Offline, over tracked files only. The hashed
+# lockfile (requirements/*.lock) is excluded — its sha256 artifact hashes are not secrets.
 echo "== detect-secrets-hook (secret scan) ==" >&2
-git ls-files -z | xargs -0 "$PY" -m detect_secrets.pre_commit_hook --baseline .secrets.baseline
+git ls-files -z -- ':!requirements/*.lock' \
+  | xargs -0 "$PY" -m detect_secrets.pre_commit_hook --baseline .secrets.baseline
 # Coverage (master §4, ADR-0031): ≥90% line+branch baseline (no-regression floor; the mandate
 # minimum), AND 100% on the critical untrusted-input parse boundaries — parser.py (ADR markdown)
 # and rights_source.py (can_read_target source). Fail-closed: pytest-cov / coverage exit nonzero
@@ -69,7 +71,7 @@ run "$PY" -m pytest -q --cov=combolite_selfdoc --cov-branch --cov-report=term-mi
   --cov-fail-under=90
 run "$PY" -m coverage report --include='*/parser.py,*/rights_source.py' --fail-under=100
 
-# NOTE (owed gates, tracked: selfdoc#60): SAST (bandit), secret-scan (detect-secrets), SCA
-# (pip-audit, --audit), coverage (ADR-0031), and the doc-site generator (pdoc — scripts/docs.sh,
-# ADR-0033) have landed. Still owed: a hashed lockfile (reproducible pins). Fail-closed when
-# present; tracked in #60 rather than stubbed green here.
+# Gates (selfdoc#60, now fully remediated): SAST (bandit), secret-scan (detect-secrets), SCA
+# (pip-audit, --audit), coverage (ADR-0031), doc-site (pdoc — scripts/docs.sh, ADR-0033), and the
+# hashed lockfile (requirements/dev.lock, ADR-0034) have all landed. No gate is owed here. Hosted
+# CI (DAST/image scan on hosted runners) is deferred under the account-wide spend hold.
