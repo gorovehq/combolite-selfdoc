@@ -20,6 +20,8 @@ the persisted authored store (facade-only, no 8000-char body cap):
 - ``graph`` — one ADR's cross-reference neighborhood (nodes + directed edges) to a depth.
 - ``authored-by`` / ``can-read`` — the ADRs a developer authored / may read (ADR-0022).
 - ``authors`` / ``readers`` — the developers who authored / may read one ADR (ADR-0022).
+- ``readable-targets`` / ``target-readers`` — the repo/enclave targets a developer may read /
+  the developers who may read one target (ADR-0022 slice 5; ADR-0024).
 
 Run as ``python -m combolite_selfdoc <command>``. The engine library is resolved by
 :class:`facade.Conn` (``$COMBOLITE_LIB`` or the umbrella build).
@@ -179,6 +181,10 @@ def _read_store(adr_dir: str | Path, repo: str, export: str | Path | None) -> It
             # the can-read/readers verbs read back empty until a grant source lands.
             dev_store = ingest.ensure_dev_schema(conn)
             ingest.ingest_authorship(conn, records, spine_store=spine, dev_store=dev_store)
+            # Rights-targets lane (ADR-0022 slice 5 / ADR-0024): create the registry + edge
+            # type so the target read verbs can scan. can_read_target grants have no markdown
+            # source yet, so readable-targets / target-readers read back empty until one lands.
+            ingest.ensure_rights_targets_schema(conn)
             yield conn
         finally:
             conn.close()
@@ -199,6 +205,11 @@ def _meta_dict(meta: retrieve.AdrMeta) -> dict[str, object]:
 def _dev_dict(dev: ingest.Developer) -> dict[str, str]:
     """Render a :class:`ingest.Developer` as a plain JSON-serializable dict."""
     return {"dev_id": dev.dev_id, "name": dev.name, "handle": dev.handle}
+
+
+def _target_dict(target: retrieve.RightsTarget) -> dict[str, str]:
+    """Render a :class:`retrieve.RightsTarget` as a plain JSON-serializable dict."""
+    return {"target_id": target.target_id, "kind": target.kind, "name": target.name}
 
 
 def cmd_get(adr_dir: str | Path, repo: str, number: int, export: str | Path | None) -> int:
@@ -402,6 +413,42 @@ def cmd_readers(adr_dir: str | Path, repo: str, number: int, export: str | Path 
     return 0
 
 
+def cmd_readable_targets(
+    adr_dir: str | Path, repo: str, dev_id: str, export: str | Path | None
+) -> int:
+    """Print the repo/enclave targets ``dev_id`` may read as JSON; return 0 (empty if none).
+
+    Access is modeled, not enforced -- this reports the recorded ``can_read_target`` grants
+    (ADR-0022 slice 5 / ADR-0024), a lane distinct from the ADR ``can_read`` verbs.
+    """
+    try:
+        with _read_store(adr_dir, repo, export) as conn:
+            targets = [_target_dict(t) for t in retrieve.readable_targets(conn, dev_id)]
+    except (AdrParseError, BindingError, OSError, ValueError) as exc:
+        print(f"readable-targets failed: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(targets, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_target_readers(
+    adr_dir: str | Path, repo: str, kind: str, name: str, export: str | Path | None
+) -> int:
+    """Print the developers who may read target ``kind:name`` as JSON; return 0 (empty if none).
+
+    Access is modeled, not enforced -- this reports the recorded ``can_read_target`` grants
+    (ADR-0022 slice 5 / ADR-0024). An unknown kind/target is not an error: it reads back empty.
+    """
+    try:
+        with _read_store(adr_dir, repo, export) as conn:
+            devs = [_dev_dict(d) for d in retrieve.target_readers(conn, kind, name)]
+    except (AdrParseError, BindingError, OSError, ValueError) as exc:
+        print(f"target-readers failed: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(devs, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Parse arguments and dispatch a subcommand; return its exit code.
 
@@ -451,6 +498,17 @@ def main(argv: list[str] | None = None) -> int:
     rdr = sub.add_parser("readers", help="print the developers who may read an ADR as JSON")
     rdr.add_argument("--number", type=int, required=True, help="ADR number")
     rdr.add_argument("--from-export", default=None, help="NDJSON authored export to read from")
+    rta = sub.add_parser(
+        "readable-targets", help="print the repo/enclave targets a developer may read as JSON"
+    )
+    rta.add_argument("--dev", required=True, help="developer id")
+    rta.add_argument("--from-export", default=None, help="NDJSON authored export to read from")
+    tre = sub.add_parser(
+        "target-readers", help="print the developers who may read a repo/enclave target as JSON"
+    )
+    tre.add_argument("--kind", required=True, help="target kind (repo / enclave)")
+    tre.add_argument("--name", required=True, help="target name")
+    tre.add_argument("--from-export", default=None, help="NDJSON authored export to read from")
 
     args = parser.parse_args(argv)
     dispatch: dict[str, Callable[[], int]] = {
@@ -468,5 +526,11 @@ def main(argv: list[str] | None = None) -> int:
         "can-read": lambda: cmd_can_read(args.adr_dir, args.repo, args.dev, args.from_export),
         "authors": lambda: cmd_authors(args.adr_dir, args.repo, args.number, args.from_export),
         "readers": lambda: cmd_readers(args.adr_dir, args.repo, args.number, args.from_export),
+        "readable-targets": lambda: cmd_readable_targets(
+            args.adr_dir, args.repo, args.dev, args.from_export
+        ),
+        "target-readers": lambda: cmd_target_readers(
+            args.adr_dir, args.repo, args.kind, args.name, args.from_export
+        ),
     }
     return dispatch[args.command]()

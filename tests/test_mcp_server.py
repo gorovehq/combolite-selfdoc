@@ -27,6 +27,8 @@ _EXPECTED_TOOLS = {
     "adr_can_read",
     "adr_authors",
     "adr_readers",
+    "adr_readable_targets",
+    "adr_target_readers",
 }
 
 
@@ -110,6 +112,18 @@ def test_authored_by_empty_for_unknown_developer() -> None:
     """``get_authored_by`` / ``get_can_read`` return [] for a developer not in the store."""
     assert mcp_server.get_authored_by("nobody") == []
     assert mcp_server.get_can_read("nobody") == []
+
+
+def test_readable_targets_empty_for_unknown_developer() -> None:
+    """``get_readable_targets`` returns [] for a developer not in the store (ADR-0024)."""
+    assert mcp_server.get_readable_targets("nobody") == []
+
+
+def test_target_readers_empty_for_unknown_target() -> None:
+    """``get_target_readers`` returns [] for an ungranted target, and is fail-safe on a bad
+    kind (kind validation is an ingest concern, not a read concern) (ADR-0024)."""
+    assert mcp_server.get_target_readers("repo", "larder") == []
+    assert mcp_server.get_target_readers("bogus", "x") == []
 
 
 def test_build_server_registers_the_read_tools() -> None:
