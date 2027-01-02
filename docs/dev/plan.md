@@ -181,6 +181,15 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     are retired to stopgap (demoted, not deleted — deletion is a separate confirmed step).
     `memory-graph` untouched. Project-specific relaxation of `workflow-knowledge-base`.
     No code change; the previously-owed codebase-memory ADR mirror is moot. Full suite 110.
+- **Multi-rights slice 6 (DONE, 2027-01-01) — selfdoc#43, ADR-0024.** Agent read surface for
+  rights targets (the slice-5 data layer had none). `cli.py`: `readable-targets --dev` /
+  `target-readers --kind --name` (JSON, fail-closed, empty-until-grant). `mcp_server.py`:
+  `adr_readable_targets` / `adr_target_readers` (read set now 11 tools). `_read_store` now wires
+  `ensure_rights_targets_schema` so the scans have a registry/edge type even with no grant source.
+  Reads are fail-safe (unknown kind/target → `[]`, not an error; kind validation stays an ingest
+  concern). `tests/test_agent_cli.py` +3, `tests/test_mcp_server.py` +2. Full suite 172; ruff/mypy
+  green; parity unaffected (ADR-0024 in both `docs/adr/*.md` and the authoritative export). #43
+  stays open: a grant/markdown source + git-authorship fallback (slice 2b).
 - **jev-funnel enrollment (DONE, 2027-01-01) — ADR-0023.** Closes the dogfood hole: the repo
   was warn-only (unenrolled), so nothing blocked a commit that regressed the gates. Added
   `.jev-funnel.toml` (`enrolled=true`; `require_adr=true`, `require_changelog=false` — no

@@ -8,7 +8,8 @@ does not have). Read-only, facade-only (ADR-0003), fail-closed.
 
 Tools: ``adr_get`` / ``adr_list`` / ``adr_outline`` / ``adr_search`` / ``adr_graph`` and the
 multi-rights reads ``adr_authored_by`` / ``adr_can_read`` / ``adr_authors`` / ``adr_readers``
-(ADR-0022). The data functions are pure (return JSON-able values) so they unit-test without a
+and the rights-target reads ``adr_readable_targets`` / ``adr_target_readers`` (ADR-0022;
+ADR-0024). The data functions are pure (return JSON-able values) so they unit-test without a
 live transport; :func:`build_server` registers them and :func:`main` runs a stdio server.
 
 Requires the optional ``mcp`` extra (``pip install -e '.[mcp]'``); the young ``mcp`` SDK is
@@ -28,6 +29,7 @@ from .cli import (
     _dev_dict,
     _meta_dict,
     _read_store,
+    _target_dict,
 )
 
 if TYPE_CHECKING:
@@ -150,6 +152,18 @@ def get_readers(number: int) -> list[dict[str, str]]:
         return [_dev_dict(d) for d in retrieve.readers_of(conn, _REPO, number)]
 
 
+def get_readable_targets(dev_id: str) -> list[dict[str, str]]:
+    """Return the repo/enclave targets ``dev_id`` may read (ADR-0022 slice 5; modeled)."""
+    with _read_store(_ADR_DIR, _REPO, _EXPORT) as conn:
+        return [_target_dict(t) for t in retrieve.readable_targets(conn, dev_id)]
+
+
+def get_target_readers(kind: str, name: str) -> list[dict[str, str]]:
+    """Return the developers who may read target ``kind:name`` (ADR-0022 slice 5; modeled)."""
+    with _read_store(_ADR_DIR, _REPO, _EXPORT) as conn:
+        return [_dev_dict(d) for d in retrieve.target_readers(conn, kind, name)]
+
+
 def build_server() -> MCPServer:
     """Build the MCP server with the selfdoc read tools registered.
 
@@ -173,6 +187,12 @@ def build_server() -> MCPServer:
     server.tool(name="adr_can_read", description="ADRs a developer may read.")(get_can_read)
     server.tool(name="adr_authors", description="Developers who authored an ADR.")(get_authors)
     server.tool(name="adr_readers", description="Developers who may read an ADR.")(get_readers)
+    server.tool(
+        name="adr_readable_targets", description="Repo/enclave targets a developer may read."
+    )(get_readable_targets)
+    server.tool(
+        name="adr_target_readers", description="Developers who may read a repo/enclave target."
+    )(get_target_readers)
     return server
 
 

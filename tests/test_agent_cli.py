@@ -181,3 +181,47 @@ def test_can_read_empty_without_grant_source(
     argv = ["--adr-dir", str(d), "can-read", "--dev", "alice", "--from-export", absent]
     assert cli.main(argv) == 0
     assert json.loads(capsys.readouterr().out) == []
+
+
+def test_readable_targets_empty_without_grant_source(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """``readable-targets`` returns [] with no grant source, exit 0 (ADR-0024).
+
+    Proves the rights-targets schema is wired into the read store (the scan would error if
+    the registry/edge type were missing) and the verb runs end-to-end against the engine.
+    """
+    d = _authors_corpus(tmp_path, ["alice"])
+    absent = str(tmp_path / "absent.ndjson")
+    argv = ["--adr-dir", str(d), "readable-targets", "--dev", "alice", "--from-export", absent]
+    assert cli.main(argv) == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+
+def test_target_readers_empty_without_grant_source(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """``target-readers`` returns [] with no grant source, exit 0 (ADR-0024)."""
+    d = _authors_corpus(tmp_path, ["alice"])
+    absent = str(tmp_path / "absent.ndjson")
+    argv = [
+        "--adr-dir", str(d), "target-readers", "--kind", "repo", "--name", "larder",
+        "--from-export", absent,
+    ]
+    assert cli.main(argv) == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+
+def test_target_readers_unknown_kind_reads_empty_not_error(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """An unknown target kind reads back [] (exit 0) -- kind validation is an ingest concern,
+    not a read concern (ADR-0024); the read path is fail-safe, never raising on a bad lookup."""
+    d = _authors_corpus(tmp_path, ["alice"])
+    absent = str(tmp_path / "absent.ndjson")
+    argv = [
+        "--adr-dir", str(d), "target-readers", "--kind", "bogus", "--name", "x",
+        "--from-export", absent,
+    ]
+    assert cli.main(argv) == 0
+    assert json.loads(capsys.readouterr().out) == []
