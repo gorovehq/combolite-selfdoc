@@ -181,6 +181,14 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     are retired to stopgap (demoted, not deleted — deletion is a separate confirmed step).
     `memory-graph` untouched. Project-specific relaxation of `workflow-knowledge-base`.
     No code change; the previously-owed codebase-memory ADR mirror is moot. Full suite 110.
+- **Coverage gate (DONE, 2027-01-02) — selfdoc#60/ADR-0031; gap-analysis remediation.** Codified the
+  §4 coverage mandate (was owed, `pytest -q` only). `check.sh`: `--cov-branch --cov-fail-under=90`
+  baseline (suite 91.66%, no-regression floor) **+** a 100% check over the critical untrusted-input
+  parse boundaries (`parser.py`, `rights_source.py`) via `coverage report --include=… --fail-under=100`.
+  Both parsers at 100% line+branch (added one dedup-branch test). `pytest-cov`/`coverage` pinned into
+  `dev`; `[tool.coverage.run] branch=true`; `.coverage*` ignored. Chaos-validated (fail-under exits 2
+  on shortfall — shown on cli@100 and baseline@93). Owed-gates NOTE now cites the real tracking issue
+  **#60** (secret-scan/SAST/SCA/lockfile/doc-site/hygiene), not a placeholder. Suite 209.
 - **Coverage-guided fuzz — 2nd boundary + runner + replay (DONE, 2027-01-02) — selfdoc#33, ADR-0030.**
   Extends the atheris gate (ADR-0021 covered `parse_adr_text`) to the newer `rights_source.parse_target_grants`
   boundary (ADR-0028): `fuzz/fuzz_rights_source.py` (same fail-closed contract). Adds `scripts/fuzz.sh`

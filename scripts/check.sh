@@ -38,11 +38,18 @@ if [ "$chaos" = 1 ]; then
   exit 0
 fi
 
-# Deterministic gate suite (workflow-cicd order): lint → type-check → tests.
+# Deterministic gate suite (workflow-cicd order): lint → type-check → tests + coverage.
 run "$PY" -m ruff check .
 run "$PY" -m mypy combolite_selfdoc
-run "$PY" -m pytest -q
+# Coverage (master §4, ADR-0031): ≥90% line+branch baseline (no-regression floor; the mandate
+# minimum), AND 100% on the critical untrusted-input parse boundaries — parser.py (ADR markdown)
+# and rights_source.py (can_read_target source). Fail-closed: pytest-cov / coverage exit nonzero
+# below the threshold, and set -e blocks. Proven to go red (coverage exits 2 on a shortfall).
+run "$PY" -m pytest -q --cov=combolite_selfdoc --cov-branch --cov-report=term-missing \
+  --cov-fail-under=90
+run "$PY" -m coverage report --include='*/parser.py,*/rights_source.py' --fail-under=100
 
-# NOTE (owed gates, ADR-0023): coverage-threshold, secret-scan, and SCA/SAST tools are not yet
-# installed in this environment. They are fail-closed when present; faking a pass would defeat the
-# gate, so they are tracked as owed (selfdoc#<enroll-issue>) rather than stubbed green here.
+# NOTE (owed gates, tracked: selfdoc#60): secret-scan, SAST (bandit), SCA (pip-audit), a hashed
+# lockfile, and a doc-site generator are not yet installed/configured in this environment. They
+# are fail-closed when present; faking a pass would defeat the gate, so they are tracked as owed
+# (#60) rather than stubbed green here. Coverage (above) is no longer owed — it landed in ADR-0031.

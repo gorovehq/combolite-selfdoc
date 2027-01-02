@@ -509,3 +509,9 @@ def test_committed_targets_ingest_round_trip(conn: facade.Conn) -> None:
     ingest.ingest_target_grants(conn, grants, dev_store=dev, target_store=tstore)
     readable = {t.name for t in retrieve.readable_targets(conn, "0xb007ab1e")}
     assert readable == {g.name for g in grants}
+
+
+def test_parse_target_grants_dedups_and_skips_empty_readers() -> None:
+    """A Readers line with duplicate/empty tokens dedups, preserving first-seen order."""
+    grants = rights_source.parse_target_grants("## repo:r1\nReaders: a, a, , b, a\n")
+    assert grants[0].readers == ("a", "b")
