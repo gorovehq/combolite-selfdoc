@@ -214,6 +214,10 @@ def _read_store(adr_dir: str | Path, repo: str, export: str | Path | None) -> It
             # the can-read/readers verbs read back empty until a grant source lands.
             dev_store = ingest.ensure_dev_schema(conn)
             ingest.ingest_authorship(conn, records, spine_store=spine, dev_store=dev_store)
+            # Read grants (ADR-0027): can_read edges from each ADR's committed ## Readers
+            # section. Hermetic (committed markdown), so always applied -- this is the grant
+            # source the can-read / readers verbs read back.
+            ingest.ingest_grants(conn, records, spine_store=spine, dev_store=dev_store)
             # Rights-targets lane (ADR-0022 slice 5 / ADR-0024): create the registry + edge
             # type so the target read verbs can scan. can_read_target grants have no markdown
             # source yet, so readable-targets / target-readers read back empty until one lands.

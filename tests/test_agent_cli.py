@@ -320,3 +320,32 @@ def test_load_author_map_malformed_fails_closed(
     monkeypatch.setenv("SELFDOC_AUTHOR_MAP", str(wrong))
     with pytest.raises(ValueError, match="string->string"):
         cli._load_author_map()
+
+
+# ---- can_read grant source through the CLI (ADR-0027) ----
+
+
+def _readers_corpus_cli(tmp_path: Path, readers: list[str]) -> Path:
+    """A temp ADR dir with one ADR carrying a ## Readers section."""
+    d = tmp_path / "adr"
+    d.mkdir()
+    body = (
+        "# 1. One\n\n## Status\nProposed — 2027-01-01\n\n"
+        "## Context\nBody.\n\n## Readers\n" + ", ".join(readers) + "\n"
+    )
+    (d / "0001-one.md").write_text(body, encoding="utf-8")
+    return d
+
+
+def test_can_read_and_readers_verbs_read_the_grant_source(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """``can-read`` / ``readers`` read back the ## Readers grants (ADR-0027)."""
+    d = _readers_corpus_cli(tmp_path, ["alice-h", "bob-h"])
+    absent = str(tmp_path / "absent.ndjson")
+    base = ["--adr-dir", str(d)]
+    tail = ["--from-export", absent]
+    assert cli.main([*base, "can-read", "--dev", "alice-h", *tail]) == 0
+    assert [r["number"] for r in json.loads(capsys.readouterr().out)] == [1]
+    assert cli.main([*base, "readers", "--number", "1", *tail]) == 0
+    assert sorted(x["dev_id"] for x in json.loads(capsys.readouterr().out)) == ["alice-h", "bob-h"]

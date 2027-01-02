@@ -36,6 +36,14 @@ _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _AUTHORS_SECTION = re.compile(
     r"^##\s+Authors\s*$\n(.*?)(?=^#{1,6}\s|\Z)", re.MULTILINE | re.DOTALL
 )
+# Read grants (ADR-0022 slice 1 / ADR-0027): an optional ``## Readers`` section is the
+# committed, round-tripping source for ``can_read`` -- a comma/newline list of developer
+# handles who may read this ADR. Same body shape as ``## Authors`` (handles, not emails),
+# exported and parity-gated; the ``can_read`` edges are rebuilt from it at ingest. Access is
+# modeled, not enforced (the consumer enforces).
+_READERS_SECTION = re.compile(
+    r"^##\s+Readers\s*$\n(.*?)(?=^#{1,6}\s|\Z)", re.MULTILINE | re.DOTALL
+)
 
 # Cross-reference forms (S2.2b). An ADR number is 3-4 digits; the explicit forms
 # below are unambiguous. ``_ADR_BARE`` (zero-padded, e.g. 0024) is only trusted
@@ -76,6 +84,10 @@ class AdrRecord:
     # (git-derived fallback is a later slice). These are committed (in the body) and
     # drive the ``developers`` rows + ``authored`` edges rebuilt at ingest.
     authors: tuple[str, ...] = field(default_factory=tuple)
+    # Read grants (ADR-0027): developer handles from the ``## Readers`` section, in document
+    # order, de-duplicated. Empty when absent. Committed in the body (exported + parity-gated);
+    # drives the ``can_read`` edges rebuilt at ingest. Modeled, not enforced (ADR-0022).
+    readers: tuple[str, ...] = field(default_factory=tuple)
 
     @property
     def slug(self) -> str:
@@ -126,15 +138,15 @@ def _cross_refs(text: str, self_number: int) -> tuple[tuple[int, ...], tuple[int
     return tuple(sorted(supersedes)), tuple(sorted(references))
 
 
-def _parse_authors(text: str) -> tuple[str, ...]:
-    """Developer handles from the ``## Authors`` section, in order, de-duplicated.
+def _parse_handle_section(text: str, section: re.Pattern[str]) -> tuple[str, ...]:
+    """Developer handles from a handle-list section, in order, de-duplicated.
 
     Lenient like the rest of the parser: the section body is split on commas and
     newlines, each token stripped of list/bold markers. Empty when the section is
     absent. A handle is used verbatim as the developer id (ADR-0022; handle, not
-    email).
+    email). Shared by ``## Authors`` (authored) and ``## Readers`` (can_read).
     """
-    m = _AUTHORS_SECTION.search(text)
+    m = section.search(text)
     if not m:
         return ()
     out: list[str] = []
@@ -143,6 +155,16 @@ def _parse_authors(text: str) -> tuple[str, ...]:
         if tok and tok not in out:
             out.append(tok)
     return tuple(out)
+
+
+def _parse_authors(text: str) -> tuple[str, ...]:
+    """Developer handles from the ``## Authors`` section (authored provenance, ADR-0022)."""
+    return _parse_handle_section(text, _AUTHORS_SECTION)
+
+
+def _parse_readers(text: str) -> tuple[str, ...]:
+    """Developer handles from the ``## Readers`` section (``can_read`` grants, ADR-0027)."""
+    return _parse_handle_section(text, _READERS_SECTION)
 
 
 def parse_adr_text(text: str, repo: str, source_path: str = "") -> AdrRecord:
@@ -174,6 +196,7 @@ def parse_adr_text(text: str, repo: str, source_path: str = "") -> AdrRecord:
 
     supersedes, references = _cross_refs(text, number)
     authors = _parse_authors(text)
+    readers = _parse_readers(text)
 
     return AdrRecord(
         repo=repo,
@@ -186,6 +209,7 @@ def parse_adr_text(text: str, repo: str, source_path: str = "") -> AdrRecord:
         supersedes=supersedes,
         references=references,
         authors=authors,
+        readers=readers,
     )
 
 
