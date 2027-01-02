@@ -181,6 +181,15 @@ through the facade. Approach B (full CMBQL typed DDL, via core#10) remains the e
     are retired to stopgap (demoted, not deleted — deletion is a separate confirmed step).
     `memory-graph` untouched. Project-specific relaxation of `workflow-knowledge-base`.
     No code change; the previously-owed codebase-memory ADR mirror is moot. Full suite 110.
+- **Git-authorship read wiring (DONE, 2027-01-01) — selfdoc#43, ADR-0026.** Wires the slice-2b
+  fallback into `cli._read_store` behind an **opt-in**, off by default. `SELFDOC_GIT_AUTHORSHIP`
+  truthy → reads (CLI + MCP, shared `_read_store`) derive authors from git for ADRs lacking
+  `## Authors`; unset → unchanged/hermetic, no git call, no identity surfaced. `SELFDOC_AUTHOR_MAP`
+  = optional JSON `str->str` (email/name→handle) for non-noreply contributors, fail-closed on a
+  bad file (`_load_author_map`). Per-record `## Authors` still wins. `tests/test_agent_cli.py` +6
+  (off-not-invoked, on-invoked-with-records, on-feeds-the-read, author-map unset/valid/malformed);
+  reads stay hermetic (fallback monkeypatched). Full suite 185; ruff/mypy green. #43 open: a grant
+  source for `can_read` / `can_read_target`.
 - **Multi-rights slice 2b (DONE, 2027-01-01) — selfdoc#43, ADR-0025.** Git-derived authorship
   **fallback** for ADRs with no committed `## Authors`. `ingest.ingest_git_authorship` (fallback
   only — `## Authors` wins) resolves each git `(name, email)` privacy-safely: `author_map`

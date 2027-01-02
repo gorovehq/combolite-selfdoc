@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import tempfile
@@ -48,6 +49,38 @@ _DEFAULT_ADR_DIR = "docs/adr"
 _DEFAULT_REPO = "selfdoc"
 _DEFAULT_EXPORT = "docs/adr/_authored.ndjson"
 _HEADING = re.compile(r"^(#{1,6})\s+(.*\S)\s*$", re.MULTILINE)
+
+# Opt-in git-derived authorship fallback (ADR-0025 / ADR-0026). OFF by default so reads stay
+# hermetic and no real git identity is surfaced without an explicit choice. When enabled, the
+# read store also derives authors from git history for ADRs with no ## Authors section.
+_GIT_AUTHORSHIP_ENV = "SELFDOC_GIT_AUTHORSHIP"
+_AUTHOR_MAP_ENV = "SELFDOC_AUTHOR_MAP"
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
+
+
+def _git_authorship_enabled() -> bool:
+    """True when the opt-in git-authorship fallback is enabled via the environment."""
+    return os.environ.get(_GIT_AUTHORSHIP_ENV, "").strip().lower() in _TRUTHY
+
+
+def _load_author_map() -> dict[str, str]:
+    """Load the optional email/name -> handle map from ``$SELFDOC_AUTHOR_MAP`` (JSON).
+
+    Returns ``{}`` when the variable is unset. Fail-closed: a missing file or malformed /
+    non-``str->str`` JSON raises :class:`ValueError` rather than silently mapping nothing.
+    """
+    path = os.environ.get(_AUTHOR_MAP_ENV, "").strip()
+    if not path:
+        return {}
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"author map {path!r} is unreadable or not JSON: {exc}") from exc
+    if not isinstance(raw, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in raw.items()
+    ):
+        raise ValueError(f"author map {path!r} must be a JSON object of string->string")
+    return raw
 
 
 def _build_store(conn: Conn, adr_dir: str | Path, repo: str) -> None:
@@ -185,6 +218,18 @@ def _read_store(adr_dir: str | Path, repo: str, export: str | Path | None) -> It
             # type so the target read verbs can scan. can_read_target grants have no markdown
             # source yet, so readable-targets / target-readers read back empty until one lands.
             ingest.ensure_rights_targets_schema(conn)
+            # Opt-in git-authorship fallback (ADR-0026): derive authors from git history for
+            # ADRs with no ## Authors. OFF by default (hermetic, no identity surfaced); when on,
+            # the curated ## Authors still wins per-record (ingest_git_authorship skips them).
+            if _git_authorship_enabled():
+                ingest.ingest_git_authorship(
+                    conn,
+                    records,
+                    adr_dir,
+                    spine_store=spine,
+                    dev_store=dev_store,
+                    author_map=_load_author_map(),
+                )
             yield conn
         finally:
             conn.close()
