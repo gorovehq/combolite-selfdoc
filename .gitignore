@@ -25,3 +25,6 @@ crash-*
 .coverage
 .coverage.*
 htmlcov/
+
+# Generated API docs (pdoc build artifact — built on demand / in CI, not committed)
+docs/api/
