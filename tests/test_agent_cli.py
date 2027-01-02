@@ -225,3 +225,98 @@ def test_target_readers_unknown_kind_reads_empty_not_error(
     ]
     assert cli.main(argv) == 0
     assert json.loads(capsys.readouterr().out) == []
+
+
+# ---- Opt-in git-authorship read wiring (ADR-0026) ----
+
+
+def test_git_authorship_wiring_off_by_default(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """With the env flag unset, the read store does not invoke the git fallback."""
+    monkeypatch.delenv("SELFDOC_GIT_AUTHORSHIP", raising=False)
+    calls: list[object] = []
+    monkeypatch.setattr(ingest, "ingest_git_authorship", lambda *a, **k: calls.append(a))
+    d = _authors_corpus(tmp_path, ["alice"])
+    absent = str(tmp_path / "absent.ndjson")
+    argv = ["--adr-dir", str(d), "authored-by", "--dev", "alice", "--from-export", absent]
+    assert cli.main(argv) == 0
+    assert calls == []
+
+
+def test_git_authorship_wiring_on_invokes_fallback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """With the flag on, the read store invokes the git fallback with the adr-dir + records."""
+    monkeypatch.setenv("SELFDOC_GIT_AUTHORSHIP", "1")
+    monkeypatch.delenv("SELFDOC_AUTHOR_MAP", raising=False)
+    seen: dict[str, object] = {}
+
+    def spy(conn: object, records: list[object], adr_dir: object, **kw: object) -> int:
+        seen["adr_dir"] = str(adr_dir)
+        seen["n"] = len(records)
+        return 0
+
+    monkeypatch.setattr(ingest, "ingest_git_authorship", spy)
+    d = _authors_corpus(tmp_path, ["alice"])
+    absent = str(tmp_path / "absent.ndjson")
+    argv = ["--adr-dir", str(d), "authored-by", "--dev", "alice", "--from-export", absent]
+    assert cli.main(argv) == 0
+    assert seen["adr_dir"] == str(d)
+    assert seen["n"] == 1
+
+
+def test_git_authorship_wiring_on_feeds_the_read(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """A fallback-granted author is visible through the read verbs when the flag is on."""
+    monkeypatch.setenv("SELFDOC_GIT_AUTHORSHIP", "1")
+    monkeypatch.delenv("SELFDOC_AUTHOR_MAP", raising=False)
+
+    def fake(
+        conn: object, records: list, adr_dir: object,
+        *, spine_store: int, dev_store: int, **kw: object,
+    ) -> int:
+        rec = records[0]
+        ingest.ingest_developer(conn, ingest.Developer(dev_id="ghostwriter", handle="ghostwriter"))
+        ingest.link_authored(
+            conn, "ghostwriter", rec.repo, rec.number, spine_store=spine_store, dev_store=dev_store
+        )
+        return 1
+
+    monkeypatch.setattr(ingest, "ingest_git_authorship", fake)
+    d = _authors_corpus(tmp_path, [])  # no ## Authors -> fallback-eligible
+    absent = str(tmp_path / "absent.ndjson")
+    argv = ["--adr-dir", str(d), "authored-by", "--dev", "ghostwriter", "--from-export", absent]
+    assert cli.main(argv) == 0
+    assert [r["number"] for r in json.loads(capsys.readouterr().out)] == [1]
+
+
+def test_load_author_map_unset_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unset SELFDOC_AUTHOR_MAP yields an empty map (no fallback mapping)."""
+    monkeypatch.delenv("SELFDOC_AUTHOR_MAP", raising=False)
+    assert cli._load_author_map() == {}
+
+
+def test_load_author_map_reads_json(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A JSON string->string object is loaded as the author map."""
+    p = tmp_path / "map.json"
+    p.write_text('{"jane@corp.com": "jane-h"}', encoding="utf-8")
+    monkeypatch.setenv("SELFDOC_AUTHOR_MAP", str(p))
+    assert cli._load_author_map() == {"jane@corp.com": "jane-h"}
+
+
+def test_load_author_map_malformed_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A malformed or non-string map fails closed (ValueError), never maps silently."""
+    bad = tmp_path / "bad.json"
+    bad.write_text("not json", encoding="utf-8")
+    monkeypatch.setenv("SELFDOC_AUTHOR_MAP", str(bad))
+    with pytest.raises(ValueError, match="unreadable or not JSON"):
+        cli._load_author_map()
+    wrong = tmp_path / "wrong.json"
+    wrong.write_text('{"k": 1}', encoding="utf-8")
+    monkeypatch.setenv("SELFDOC_AUTHOR_MAP", str(wrong))
+    with pytest.raises(ValueError, match="string->string"):
+        cli._load_author_map()
