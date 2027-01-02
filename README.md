@@ -126,5 +126,12 @@ python fuzz/fuzz_parser.py -max_total_time=60 fuzz/corpus    # corpus grows here
 A crash becomes a committed regression test. (Hosted scheduling is deferred under the CI hold.) Writing an ADR stays file-based (edit the `.md`, run
 `export`, commit both).
 
+## Contributing, security, API docs
+
+- **Contributing:** [`CONTRIBUTING.md`](CONTRIBUTING.md) — issue-first, branch/commit conventions, and the gate commands.
+- **Security:** [`SECURITY.md`](SECURITY.md) — report vulnerabilities privately (never a public issue).
+- **Local env:** copy [`.env.example`](.env.example) to `.env` (git-ignored); placeholders only, no secrets.
+- **API docs:** `pip install -e '.[docs]' && scripts/docs.sh` renders the docstrings to `docs/api/` (a build artifact, not committed).
+
 > Status: S0 scaffold. The all-facets ingest pipeline depends on combolite-core's public
 > facade query surface (CMBQL / `cdb_exec.h`, facade slice F1).

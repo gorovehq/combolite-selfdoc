@@ -38,6 +38,9 @@ mcp = ["mcp==2.4.1"]
 # platform-specific, so it is an opt-in extra, NOT in dev/CI per-commit; the
 # deterministic Hypothesis property suite is the per-commit gate. Install '.[fuzz]'.
 fuzz = ["atheris==3.1.0"]
+# Doc-site generator (master §1 docs mandate). pdoc renders the ruff-D-enforced docstrings to
+# browsable HTML; the output is a build artifact (git-ignored), not committed. Install '.[docs]'.
+docs = ["pdoc==16.0.0"]
 
 [tool.setuptools]
 packages = ["combolite_selfdoc"]

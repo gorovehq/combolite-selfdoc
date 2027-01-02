@@ -70,6 +70,6 @@ run "$PY" -m pytest -q --cov=combolite_selfdoc --cov-branch --cov-report=term-mi
 run "$PY" -m coverage report --include='*/parser.py,*/rights_source.py' --fail-under=100
 
 # NOTE (owed gates, tracked: selfdoc#60): SAST (bandit), secret-scan (detect-secrets), SCA
-# (pip-audit, --audit), and coverage (ADR-0031) have landed. Still owed: a hashed lockfile and a
-# doc-site generator (pdoc/mkdocstrings). Fail-closed when present; tracked in #60 rather than
-# stubbed green here.
+# (pip-audit, --audit), coverage (ADR-0031), and the doc-site generator (pdoc — scripts/docs.sh,
+# ADR-0033) have landed. Still owed: a hashed lockfile (reproducible pins). Fail-closed when
+# present; tracked in #60 rather than stubbed green here.
