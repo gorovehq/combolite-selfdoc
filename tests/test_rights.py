@@ -8,6 +8,7 @@ ADR not in the store is rejected (ADR-0022 fail-closed cardinality).
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -195,3 +196,105 @@ def test_readable_targets_absent_return_empty(conn: facade.Conn) -> None:
     ingest.ensure_rights_targets_schema(conn)
     assert retrieve.readable_targets(conn, "ghost") == []
     assert retrieve.target_readers(conn, "repo", "nope") == []
+
+
+# ---- Git-derived authorship fallback (ADR-0022 slice 2b / ADR-0025) ----
+# Hermetic: git_log is injected, so no real repository or subprocess is touched.
+
+_NOREPLY = "134006168+0xb007ab1e@users.noreply.github.com"
+
+
+def _records(conn: facade.Conn) -> list[ingest.AdrRecord]:
+    """Ingest the corpus and return its parsed records (committed ADRs carry no authors)."""
+    ingest.ensure_schema(conn)
+    return ingest.ingest_dir(conn, _ADR_DIR, _REPO)
+
+
+def test_handle_from_identity_precedence() -> None:
+    """author_map (email then name) wins; else a noreply email; else None (master §5)."""
+    assert ingest._handle_from_identity("N", _NOREPLY, {}) == "0xb007ab1e"
+    assert ingest._handle_from_identity("N", "jane@corp.com", {"jane@corp.com": "jane"}) == "jane"
+    assert ingest._handle_from_identity("Jane Doe", "jane@corp.com", {"Jane Doe": "jd"}) == "jd"
+    assert ingest._handle_from_identity("Jane Doe", "jane@corp.com", {}) is None
+
+
+def test_git_authorship_noreply_maps_to_handle(conn: facade.Conn) -> None:
+    """A noreply commit identity becomes an authored edge keyed by the embedded handle."""
+    records = _records(conn)
+    dev_store = ingest.ensure_dev_schema(conn)
+    one = records[0]
+    fake = {one.slug: [("Some Name", _NOREPLY)]}
+    written = ingest.ingest_git_authorship(
+        conn, records, _ADR_DIR, spine_store=1, dev_store=dev_store,
+        git_log=lambda _d, fn: fake.get(fn, []),
+    )
+    assert written == 1
+    assert [d.dev_id for d in retrieve.authors_of(conn, _REPO, one.number)] == ["0xb007ab1e"]
+
+
+def test_git_authorship_author_map_resolves_non_noreply(conn: facade.Conn) -> None:
+    """A non-noreply identity resolves only via an explicit author_map entry."""
+    records = _records(conn)
+    dev_store = ingest.ensure_dev_schema(conn)
+    one = records[0]
+    written = ingest.ingest_git_authorship(
+        conn, records, _ADR_DIR, spine_store=1, dev_store=dev_store,
+        author_map={"jane@corp.com": "jane-h"},
+        git_log=lambda _d, fn: [("Jane Doe", "jane@corp.com")] if fn == one.slug else [],
+    )
+    assert written == 1
+    assert [d.dev_id for d in retrieve.authors_of(conn, _REPO, one.number)] == ["jane-h"]
+
+
+def test_git_authorship_skips_unmappable_identity(conn: facade.Conn) -> None:
+    """An identity that is neither noreply nor in author_map is skipped (no handle invented)."""
+    records = _records(conn)
+    dev_store = ingest.ensure_dev_schema(conn)
+    one = records[0]
+    written = ingest.ingest_git_authorship(
+        conn, records, _ADR_DIR, spine_store=1, dev_store=dev_store,
+        git_log=lambda _d, fn: [("Jane Doe", "jane@corp.com")] if fn == one.slug else [],
+    )
+    assert written == 0
+    assert retrieve.authors_of(conn, _REPO, one.number) == []
+
+
+def test_git_authorship_curated_authors_win(conn: facade.Conn) -> None:
+    """A record with a committed ## Authors tuple is not consulted for git fallback."""
+    records = _records(conn)
+    dev_store = ingest.ensure_dev_schema(conn)
+    one = records[0]
+    curated = [dataclasses.replace(one, authors=("curated-h",)), *records[1:]]
+    called: list[str] = []
+
+    def spy(_d: object, fn: str) -> list[tuple[str, str]]:
+        called.append(fn)
+        return [("Some Name", _NOREPLY)]
+
+    # git_log returns an identity for every file, but the curated record must be skipped.
+    ingest.ingest_git_authorship(
+        conn, curated, _ADR_DIR, spine_store=1, dev_store=dev_store, git_log=spy,
+    )
+    assert one.slug not in called  # curated ## Authors wins: git never consulted for it
+
+
+def test_git_authorship_dedups_and_is_many_to_many(conn: facade.Conn) -> None:
+    """Two distinct identities on one ADR write two edges; a repeat identity writes one."""
+    records = _records(conn)
+    dev_store = ingest.ensure_dev_schema(conn)
+    one = records[0]
+    carol = "9+carol@users.noreply.github.com"
+    fake = {one.slug: [("A", _NOREPLY), ("A again", _NOREPLY), ("B", carol)]}
+    written = ingest.ingest_git_authorship(
+        conn, records, _ADR_DIR, spine_store=1, dev_store=dev_store,
+        git_log=lambda _d, fn: fake.get(fn, []),
+    )
+    expected = ["0xb007ab1e", "carol"]
+    assert written == len(expected)
+    assert [d.dev_id for d in retrieve.authors_of(conn, _REPO, one.number)] == expected
+
+
+def test_git_log_authors_unavailable_returns_empty(tmp_path: Path) -> None:
+    """The real git_log is fail-open: a non-repository directory yields no authors, no error."""
+    assert ingest.git_log_authors(tmp_path, "0001-x.md") == []
+    assert ingest.git_log_authors(tmp_path, "") == []

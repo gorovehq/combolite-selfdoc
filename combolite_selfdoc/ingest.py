@@ -20,6 +20,9 @@ The vector / time-series / enclave models are later slices (S4); see
 
 from __future__ import annotations
 
+import re
+import subprocess
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -451,6 +454,126 @@ def ingest_authorship(
             src = dev_entries.get(handle)
             if src is None:  # pragma: no cover - just inserted above
                 raise GrantError(f"unknown developer {handle!r}")
+            conn.exec(
+                f"LINK {lit_int(type_id)} "
+                f"FROM {lit_int(dev_store)}:{lit_int(src)} "
+                f"TO {lit_int(spine_store)}:{lit_int(dst)};"
+            )
+            written += 1
+    return written
+
+
+# ---- Git-derived authorship fallback (ADR-0022 slice 2b / ADR-0025). ----
+# Privacy (master §5): a handle is only ever a git login handle, never a person's name or
+# email. The one privacy-safe automatic mapping is the GitHub noreply form
+# "<id>+<handle>@users.noreply.github.com"; any other identity needs an explicit author_map
+# entry, else it is skipped -- a handle is never synthesized from a real name or email.
+_NOREPLY_RE = re.compile(
+    r"^(?:\d+\+)?(?P<handle>[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)@users\.noreply\.github\.com$"
+)
+# git log field separator: ASCII unit separator, which cannot occur in a name or email.
+_GIT_FIELD_SEP = "\x1f"
+
+
+def _handle_from_identity(name: str, email: str, author_map: Mapping[str, str]) -> str | None:
+    """Resolve a git ``(name, email)`` to a privacy-safe handle, or ``None`` if unmappable.
+
+    Precedence: an explicit ``author_map`` entry (by email, then by name) wins; else a GitHub
+    noreply email yields its embedded handle; else ``None`` (skip). Never derives a handle from
+    a real name or email (master §5).
+    """
+    if email in author_map:
+        return author_map[email]
+    if name in author_map:
+        return author_map[name]
+    match = _NOREPLY_RE.match(email.strip())
+    return match.group("handle") if match else None
+
+
+def git_log_authors(adr_dir: str | Path, filename: str) -> list[tuple[str, str]]:
+    """Return ``(name, email)`` for every commit touching ``filename`` under ``adr_dir``.
+
+    Newest first, as git yields. Non-hermetic (shells to ``git``); injected in tests. Returns
+    ``[]`` when git, the repository, or the file is unavailable -- a missing history yields no
+    fallback authors, never an error or a fabricated identity (fail-open for availability only).
+    """
+    if not filename:
+        return []
+    try:
+        result = subprocess.run(  # noqa: S603 - fixed argv, no shell, no user interpolation
+            ["git", "-C", str(adr_dir), "log", f"--format=%an{_GIT_FIELD_SEP}%ae", "--", filename],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if result.returncode != 0:
+        return []
+    authors: list[tuple[str, str]] = []
+    for line in result.stdout.splitlines():
+        if _GIT_FIELD_SEP in line:
+            name, email = line.split(_GIT_FIELD_SEP, 1)
+            authors.append((name, email))
+    return authors
+
+
+def ingest_git_authorship(
+    conn: Conn,
+    records: list[AdrRecord],
+    adr_dir: str | Path,
+    *,
+    spine_store: int,
+    dev_store: int,
+    author_map: Mapping[str, str] | None = None,
+    git_log: Callable[[str | Path, str], list[tuple[str, str]]] = git_log_authors,
+) -> int:
+    """Fallback authored edges from git history for records with no ``## Authors`` (ADR-0025).
+
+    Only records whose committed :attr:`AdrRecord.authors` tuple is **empty** are considered --
+    a present ``## Authors`` section is the curated source of truth and always wins; git is the
+    fallback. For each such record, ``git_log(adr_dir, filename)`` yields the file's commit
+    identities; each is resolved to a handle via :func:`_handle_from_identity` (noreply or
+    ``author_map``; unmappable identities are skipped, master §5). Distinct handles become
+    ``developers`` rows (idempotent) and one ``authored`` edge each (many-to-many). Call after
+    :func:`ingest_authorship` and :func:`ensure_dev_schema`. Returns the number of edges written.
+
+    ``git_log`` is injectable so tests stay hermetic (no real repository or subprocess).
+    """
+    amap: Mapping[str, str] = author_map or {}
+    # Resolve each fallback record to its distinct, privacy-safe handles (document order).
+    resolved: list[tuple[AdrRecord, list[str]]] = []
+    wanted: list[str] = []
+    for rec in records:
+        if rec.authors:  # curated ## Authors wins; no git fallback for this ADR
+            continue
+        handles: list[str] = []
+        for name, email in git_log(adr_dir, rec.slug):
+            handle = _handle_from_identity(name, email, amap)
+            if handle is not None and handle not in handles:
+                handles.append(handle)
+        if handles:
+            resolved.append((rec, handles))
+            for handle in handles:
+                if handle not in wanted:
+                    wanted.append(handle)
+
+    existing = set(_dev_entry_map(conn))
+    for handle in wanted:
+        if handle not in existing:
+            ingest_developer(conn, Developer(dev_id=handle, handle=handle))
+
+    dev_entries = _dev_entry_map(conn)
+    adr_entries = _spine_entry_map(conn)
+    type_id = conn.ensure_link_type(AUTHORED_TYPE)
+    written = 0
+    for rec, handles in resolved:
+        dst = adr_entries.get((rec.repo, rec.number))
+        if dst is None:  # pragma: no cover - a record is always in the store
+            continue
+        for handle in handles:
+            src = dev_entries[handle]
             conn.exec(
                 f"LINK {lit_int(type_id)} "
                 f"FROM {lit_int(dev_store)}:{lit_int(src)} "
